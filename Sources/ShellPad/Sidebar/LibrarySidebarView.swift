@@ -358,7 +358,7 @@ struct LibrarySidebarView: View {
 
 // MARK: - 行视图
 
-/// 命令行：标题 + 命令预览 + 悬停“填入终端”按钮（⌥点击立即执行）
+/// 命令行：仅标题（命令内容放悬停提示），尽量减少高度占用
 struct CommandRow: View {
     let file: LibraryFile
     let onSend: (_ executeNow: Bool) -> Void
@@ -367,7 +367,6 @@ struct CommandRow: View {
     let onDelete: () -> Void
 
     @State private var hovering = false
-    @State private var preview = ""
 
     var body: some View {
         HStack(spacing: 8) {
@@ -375,18 +374,9 @@ struct CommandRow: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.tint)
                 .opacity(0.8)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(file.title)
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                if !preview.isEmpty {
-                    Text(preview)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
+            Text(file.title)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
             Spacer(minLength: 4)
             if hovering {
                 Button {
@@ -400,15 +390,11 @@ struct CommandRow: View {
             }
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onEdit() }
         .onHover { hovering = $0 }
-        .onAppear {
-            if let raw = try? LibraryStore.shared.read(file) {
-                preview = raw.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
-            }
-        }
+        .help(commandPreview)
         .contextMenu {
             Button("输入到终端（不执行）") { onSend(false) }
             Button("立即执行") { onSend(true) }
@@ -418,6 +404,13 @@ struct CommandRow: View {
             Divider()
             Button("删除…", role: .destructive) { onDelete() }
         }
+    }
+
+    /// 悬停提示：命令首行内容（懒加载，不占卡片高度）
+    private var commandPreview: String {
+        guard let raw = try? LibraryStore.shared.read(file) else { return file.title }
+        let first = raw.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        return first.isEmpty ? file.title : first
     }
 
     @ViewBuilder
