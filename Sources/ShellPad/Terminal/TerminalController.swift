@@ -91,12 +91,14 @@ final class TerminalController: ObservableObject {
 
     private func startShell(in view: LocalProcessTerminalView) {
         shellExited = false
-        // environment 传 nil：由 SwiftTerm 注入默认环境（含 TERM=xterm-256color）并继承父进程
+        // environment 传 nil：由 SwiftTerm 注入默认环境（含 TERM=xterm-256color）并继承父进程；
+        // 启动目录固定为家目录（App 进程 CWD 会随启动方式变化，Finder 启动时是 /）
         view.startProcess(
             executable: Self.defaultShell,
             args: ["-l"],
             environment: nil,
-            execName: nil
+            execName: nil,
+            currentDirectory: NSHomeDirectory()
         )
     }
 
