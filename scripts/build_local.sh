@@ -1,10 +1,10 @@
 #!/bin/bash
-# ShellPad 本地打包脚本：Release 构建 → 组 .app → 清理 $HOME rpath → ad-hoc 签名 → 验证
+# ShellPad 本地打包脚本：Release 构建 → 组 .app → 清理 $HOME rpath → ad-hoc 签名 → 验证 → 安装
 # 仅限本机自用，产物未公证，严禁对外分发。
 #
 # 用法：
-#   ./scripts/build_local.sh                # 打包到 .build/ShellPad.app
-#   ./scripts/build_local.sh --install      # 直接安装到 /Applications（保留一次回滚备份）
+#   ./scripts/build_local.sh                # 打包并安装到 /Applications（默认；运行中的应用会询问覆盖重启）
+#   ./scripts/build_local.sh --no-install   # 只打包到 .build/ShellPad.app，不安装
 #   ./scripts/build_local.sh --test         # 打包前先跑全量测试
 #   ./scripts/build_local.sh 0.2.0          # 指定版本号（默认 0.1.0）
 
@@ -15,12 +15,13 @@ APP_NAME="ShellPad"
 BUNDLE_ID="com.shellpad.app"
 VERSION="0.1.0"
 RUN_TESTS=0
-INSTALL=0
+NO_INSTALL=0
 
 for arg in "$@"; do
   case "$arg" in
     --test) RUN_TESTS=1 ;;
-    --install) INSTALL=1 ;;
+    --no-install) NO_INSTALL=1 ;;
+    --install) ;; # 兼容旧参数：现在安装已是默认行为
     *) VERSION="$arg" ;;
   esac
 done
@@ -106,9 +107,48 @@ echo "==> ad-hoc 签名"
 codesign --force --deep --sign - "$APP_ROOT"
 codesign --verify --deep --strict "$APP_ROOT" && echo "==> 验签通过：valid on disk"
 
-# ---------- 7. 安装（可选） ----------
-if [ "$INSTALL" -eq 1 ]; then
-  TARGET="/Applications/$APP_NAME.app"
+# ---------- 7. 安装（默认执行，--no-install 跳过） ----------
+if [ "$NO_INSTALL" -eq 1 ]; then
+  echo "==> 跳过安装（--no-install），产物在 $APP_ROOT"
+  echo "==> 完成：$APP_ROOT"
+  exit 0
+fi
+
+TARGET="/Applications/$APP_NAME.app"
+# 精确匹配可执行文件路径结尾（避免 pgrep/pkill -f 自匹配调用方命令行里的同名字符串）
+RUN_PATTERN="$TARGET/Contents/MacOS/$APP_NAME$"
+WAS_RUNNING=""
+if [ -d "$TARGET" ]; then
+  WAS_RUNNING=$(pgrep -f "$RUN_PATTERN" | head -1 || true)
+fi
+CONFIRMED=1
+
+if [ -n "$WAS_RUNNING" ]; then
+  if [ -t 0 ]; then
+    printf "⚠️  检测到 %s 正在运行（PID %s）。\n覆盖安装需要先退出应用，完成后会自动重启。\n是否覆盖并重启？[y/N] " "$APP_NAME" "$WAS_RUNNING"
+    read -r ANSWER
+    case "$ANSWER" in
+      [yY]|[yY][eE][sS]) CONFIRMED=1 ;;
+      *) CONFIRMED=0 ;;
+    esac
+  else
+    echo "==> ⚠️  应用正在运行且当前为非交互环境，跳过安装（请手动执行或退出应用后重试）"
+    CONFIRMED=0
+  fi
+fi
+
+if [ "$CONFIRMED" -eq 1 ]; then
+  if [ -n "$WAS_RUNNING" ]; then
+    echo "==> 退出正在运行的 $APP_NAME"
+    osascript -e "tell application \"$APP_NAME\" to quit" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5; do
+      pgrep -f "$RUN_PATTERN" >/dev/null || break
+      sleep 0.5
+    done
+    pkill -f "$RUN_PATTERN" 2>/dev/null || true
+    sleep 0.5
+  fi
+
   if [ -d "$TARGET" ]; then
     BACKUP="/Applications/$APP_NAME.backup.app"
     rm -rf "$BACKUP"
@@ -118,6 +158,13 @@ if [ "$INSTALL" -eq 1 ]; then
   rm -rf "$TARGET"
   cp -R "$APP_ROOT" "$TARGET"
   echo "==> 已安装到 $TARGET"
-fi
 
-echo "==> 完成：$APP_ROOT"
+  if [ -n "$WAS_RUNNING" ]; then
+    echo "==> 重新启动 $TARGET"
+    open "$TARGET"
+  fi
+  echo "==> 完成：$TARGET"
+else
+  echo "==> 已跳过安装：新版本在 $APP_ROOT"
+  echo "==> 完成：$APP_ROOT"
+fi

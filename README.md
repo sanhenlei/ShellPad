@@ -26,9 +26,10 @@
 
 ```bash
 swift build                 # 开发构建
-swift test                  # 41 个单元测试
-./scripts/build_local.sh    # Release 打包 .build/ShellPad.app（ad-hoc 签名，仅本机自用）
-./scripts/build_local.sh --install   # 安装到 /Applications（保留一次回滚备份）
+swift test                  # 59 个单元测试
+./scripts/build_local.sh    # Release 打包并安装到 /Applications（默认；保留一次回滚备份）
+                            # 应用运行中会询问「覆盖并重启」，非交互环境自动跳过安装
+./scripts/build_local.sh --no-install   # 只打包不安装
 ```
 
 仅装 Command Line Tools 的机器脚本会自动回退 26.5 SDK 绕过 SwiftUI 宏插件问题（与 ApexTerm 同方案）。
