@@ -12,6 +12,8 @@ struct LibrarySidebarView: View {
     @State private var editorRoute: EditorRoute?
     @State private var variablePrompt: VariablePrompt?
     @State private var pendingDelete: LibraryFile?
+    @State private var pendingGroupDelete: GroupDeleteRequest?
+    @State private var renameGroupSheet: GroupRenameRequest?
     @State private var showWorkdirSheet = false
     @State private var errorText: String?
     @State private var collapsedGroups: Set<String> = []
@@ -39,6 +41,19 @@ struct LibrarySidebarView: View {
         let command: String
         let variables: [String]
         let executeNow: Bool
+    }
+
+    struct GroupRenameRequest: Identifiable {
+        let id = UUID()
+        let kind: LibraryFileKind
+        let name: String
+    }
+
+    struct GroupDeleteRequest: Identifiable {
+        let id = UUID()
+        let kind: LibraryFileKind
+        let name: String
+        let fileCount: Int
     }
 
     private var activeKind: LibraryFileKind {
@@ -109,6 +124,26 @@ struct LibrarySidebarView: View {
             }
         } message: {
             Text("该操作可在废纸篓中找回。")
+        }
+        .confirmationDialog(
+            "删除分组「\(pendingGroupDelete?.name ?? "")」？",
+            isPresented: Binding(get: { pendingGroupDelete != nil }, set: { if !$0 { pendingGroupDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("删除分组（含 \(pendingGroupDelete?.fileCount ?? 0) 个文件，移入废纸篓）", role: .destructive) {
+                if let request = pendingGroupDelete {
+                    deleteGroupNow(kind: request.kind, name: request.name, includingFiles: true)
+                }
+                pendingGroupDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingGroupDelete = nil }
+        } message: {
+            Text("分组内的文件将一并移入废纸篓，可在废纸篓中找回。")
+        }
+        .sheet(item: $renameGroupSheet) { request in
+            GroupRenameSheet(store: store, kind: request.kind, oldName: request.name) {
+                renameGroupSheet = nil
+            }
         }
     }
 
@@ -183,31 +218,47 @@ struct LibrarySidebarView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(groupedFiles(files: activeFiles, allGroups: activeGroups), id: \.name) { group in
-                    DisclosureGroup(isExpanded: binding(for: group.name)) {
-                        ForEach(group.files) { file in
-                            if activeKind == .command {
-                                CommandRow(file: file) { executeNow in
-                                    sendCommand(file, executeNow: executeNow)
-                                } onEdit: {
-                                    editorRoute = .command(file)
-                                } onMove: { target in
-                                    move(file, toGroup: target)
-                                } onDelete: {
-                                    pendingDelete = file
+                    let expanded = !collapsedGroups.contains(expandKey(group.name))
+                    VStack(alignment: .leading, spacing: 2) {
+                        GroupHeaderRow(
+                            name: group.name,
+                            expanded: expanded,
+                            showActions: group.name != nil,
+                            onToggle: { toggleExpanded(group.name) },
+                            onRename: {
+                                if let name = group.name {
+                                    renameGroupSheet = GroupRenameRequest(kind: activeKind, name: name)
                                 }
-                            } else {
-                                NoteRow(file: file) {
-                                    editorRoute = .note(file)
-                                } onMove: { target in
-                                    move(file, toGroup: target)
-                                } onDelete: {
-                                    pendingDelete = file
+                            },
+                            onDelete: {
+                                if let name = group.name {
+                                    requestDeleteGroup(kind: activeKind, name: name)
+                                }
+                            }
+                        )
+                        if expanded {
+                            ForEach(group.files) { file in
+                                if activeKind == .command {
+                                    CommandRow(file: file) { executeNow in
+                                        sendCommand(file, executeNow: executeNow)
+                                    } onEdit: {
+                                        editorRoute = .command(file)
+                                    } onMove: { target in
+                                        move(file, toGroup: target)
+                                    } onDelete: {
+                                        pendingDelete = file
+                                    }
+                                } else {
+                                    NoteRow(file: file) {
+                                        editorRoute = .note(file)
+                                    } onMove: { target in
+                                        move(file, toGroup: target)
+                                    } onDelete: {
+                                        pendingDelete = file
+                                    }
                                 }
                             }
                         }
-                    } label: {
-                        Label(group.name ?? "未分组", systemImage: "folder")
-                            .font(.system(size: 12, weight: .medium))
                     }
                 }
 
@@ -310,18 +361,37 @@ struct LibrarySidebarView: View {
     }
 
     /// 折叠状态按页签隔离（命令与笔记可有同名分组）
-    private func binding(for group: String?) -> Binding<Bool> {
-        let key = "\(section.rawValue)|\(group ?? "·未分组·")"
-        return Binding(
-            get: { !collapsedGroups.contains(key) },
-            set: { expanded in
-                if expanded {
-                    collapsedGroups.remove(key)
-                } else {
-                    collapsedGroups.insert(key)
-                }
-            }
-        )
+    private func expandKey(_ group: String?) -> String {
+        "\(section.rawValue)|\(group ?? "·未分组·")"
+    }
+
+    private func toggleExpanded(_ group: String?) {
+        let key = expandKey(group)
+        if collapsedGroups.contains(key) {
+            collapsedGroups.remove(key)
+        } else {
+            collapsedGroups.insert(key)
+        }
+    }
+
+    // MARK: - 分组操作
+
+    private func requestDeleteGroup(kind: LibraryFileKind, name: String) {
+        let count = (kind == .command ? store.commands : store.notes)
+            .filter { $0.group == name }.count
+        if count == 0 {
+            deleteGroupNow(kind: kind, name: name, includingFiles: false)
+        } else {
+            pendingGroupDelete = GroupDeleteRequest(kind: kind, name: name, fileCount: count)
+        }
+    }
+
+    private func deleteGroupNow(kind: LibraryFileKind, name: String, includingFiles: Bool) {
+        do {
+            _ = try store.deleteGroup(name, kind: kind, includingFiles: includingFiles)
+        } catch {
+            errorText = error.localizedDescription
+        }
     }
 
     // MARK: - 动作
@@ -357,6 +427,102 @@ struct LibrarySidebarView: View {
 }
 
 // MARK: - 行视图
+
+/// 分组头行：点击切换展开；悬停右侧出现 ⋯ 操作菜单（重命名/删除）
+private struct GroupHeaderRow: View {
+    let name: String?
+    let expanded: Bool
+    let showActions: Bool
+    let onToggle: () -> Void
+    let onRename: () -> Void
+    let onDelete: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                Image(systemName: "folder")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tint.opacity(0.8))
+                Text(name ?? "未分组")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { onToggle() }
+
+            if hovering && showActions {
+                Menu {
+                    Button("重命名…") { onRename() }
+                    Button("删除分组…", role: .destructive) { onDelete() }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("分组操作")
+            }
+        }
+        .padding(.vertical, 2)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// 分组重命名弹窗
+struct GroupRenameSheet: View {
+    @ObservedObject var store: LibraryStore
+    let kind: LibraryFileKind
+    let oldName: String
+    let onDone: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var newName = ""
+    @State private var errorText: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("重命名分组").font(.headline)
+            TextField("新名称", text: $newName)
+                .textFieldStyle(.roundedBorder)
+            if let errorText {
+                Text(errorText)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("重命名") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+        .onAppear { newName = oldName }
+    }
+
+    private func save() {
+        do {
+            _ = try store.renameGroup(oldName, to: newName, kind: kind)
+            onDone()
+            dismiss()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
 
 /// 命令行：仅标题（命令内容放悬停提示），尽量减少高度占用
 struct CommandRow: View {
