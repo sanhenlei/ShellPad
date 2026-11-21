@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import ShellPadCore
 import SwiftTerm
 
 /// 终端控制器：持有当前 `LocalProcessTerminalView` 的引用，
@@ -22,11 +24,68 @@ final class TerminalController: ObservableObject {
         ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
     }()
 
+    // MARK: - 外观应用
+
+    /// 按设置应用字体与配色（完整版：attach / 设置变更时用）
+    /// - 重要：SwiftTerm 在视图布局/渲染循环启动后可能把引擎默认色打回出厂值，
+    ///   `installColors` 写入的调色板对实时渲染路径不总生效；
+    ///   OSC 4/10/11 走解析器状态通道（与 shell 输出同一路径），是可靠的应用方式。
+    func applyAppearance(to view: LocalProcessTerminalView) {
+        let settings = ShellPadSettings.shared
+        let size = CGFloat(settings.terminalFontSize)
+        if !settings.terminalFontFamily.isEmpty,
+           let namedFont = NSFont(name: settings.terminalFontFamily, size: size) {
+            view.font = namedFont
+        } else {
+            view.font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+        applyColors(to: view)
+    }
+
+    /// 仅重应用配色（sizeChanged 时用：不能碰字体，否则字体→布局→sizeChanged 无限递归栈溢出）
+    func applyColors(to view: LocalProcessTerminalView) {
+        let theme = TerminalTheme.theme(named: ShellPadSettings.shared.terminalTheme)
+        view.nativeForegroundColor = theme.foreground
+        view.nativeBackgroundColor = theme.background
+        // 显式设置 layer 背景：OSC 11 的视图侧回声可能被 stale-guard 丢弃，
+        // layer 背景是浅色主题可见性的最终兜底
+        view.layer?.backgroundColor = theme.background.cgColor
+        view.installColors(theme.ansi.map(Self.termColor))
+        view.feed(text: Self.oscPaletteSequence(for: theme))
+    }
+
+    /// NSColor → SwiftTerm.Color（16 位 RGB 分量，0..65535）
+    private static func termColor(_ ns: NSColor) -> SwiftTerm.Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ns.usingColorSpace(.sRGB)?.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return SwiftTerm.Color(
+            red8: UInt16((r * 65535).rounded()),
+            green8: UInt16((g * 65535).rounded()),
+            blue8: UInt16((b * 65535).rounded())
+        )
+    }
+
+    /// 生成 OSC 4/10/11 调色板注入序列（走解析器路径，等价于应用直接应答调色板设置）
+    static func oscPaletteSequence(for theme: TerminalTheme) -> String {
+        func hex(_ ns: NSColor) -> String {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            ns.usingColorSpace(.sRGB)?.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+        }
+        var sequence = "\u{1b}]10;\(hex(theme.foreground))\u{1b}\\"
+        sequence += "\u{1b}]11;\(hex(theme.background))\u{1b}\\"
+        for (index, color) in theme.ansi.enumerated() {
+            sequence += "\u{1b}]4;\(index);\(hex(color))\u{1b}\\"
+        }
+        return sequence
+    }
+
     // MARK: - 生命周期
 
     func attach(_ view: LocalProcessTerminalView) {
         terminalView = view
         startShell(in: view)
+        applyAppearance(to: view)
     }
 
     private func startShell(in view: LocalProcessTerminalView) {

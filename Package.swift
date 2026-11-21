@@ -30,5 +30,14 @@ let package = Package(
             dependencies: ["ShellPadCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "ShellPadViewTests",
+            dependencies: [
+                "ShellPad",
+                "ShellPadCore",
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

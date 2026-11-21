@@ -21,6 +21,7 @@
 
 - 资料库写回必须保持与 ApexTerm 互通：文件名清洗（`/` `:` `\`→`-`、去前导 `.`）、去重后缀 `" 2"`、`Data.write(.atomic)`、删除优先 `trashItem`
 - 命令注入语义保持：Ctrl+U（`\u{15}`）前缀 + 命令 +（执行时换行）
+- **终端主题应用机制（踩坑记录）**：SwiftTerm 的实时渲染路径不完全采用 `installColors` 写入的调色板（浅色主题下 SGR 彩色文字会被渲染成白色）。主题必须双通道应用：engine API（`installColors` + native 前景/背景 + layer 背景）**加** `oscPaletteSequence` 生成的 OSC 4/10/11 序列（经解析器路径，见 `TerminalController.applyColors`）。`sizeChanged` 回调里只能重应用颜色、**严禁设置字体**（字体变更→重新布局→sizeChanged 无限递归→栈溢出崩溃）。验证渲染用进程内截图（`bitmapImageRepForCachingDisplay`），注意空区域 alpha=0 会显示为黑色
 - v1 明确不做：SSH/SFTP 协议栈、会话管理、隧道、钥匙串、iCloud 同步、更新器；连远端在终端里 `ssh`
 - 从 ApexTerm 移植代码时只读复制到本仓库改造，禁止改动 ApexTerm 仓库
 - 提交信息遵循 Conventional Commits（`feat:` / `fix:` / `test:` / `docs:` / `chore:`）
