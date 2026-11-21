@@ -114,6 +114,52 @@ final class TerminalController: ObservableObject {
         terminalView = nil
     }
 
+    // MARK: - 标签页显示名
+
+    /// 标签页显示名：`用户名@路径`（如 wjh@~/work）。
+    /// 路径优先取 OSC 7 上报的工作目录，回退解析 shell 标题（oh-my-zsh 风格 user@host:路径）；
+    /// 家目录缩写为 ~，路径超长时省略左侧保留右侧（深层目录名可见）。
+    var tabTitle: String {
+        let rawPath = currentDirectory.flatMap { Self.cleanReportedPath($0) }
+            ?? Self.pathFromWindowTitle(shellTitle)
+        guard var path = rawPath else {
+            return Self.tailTruncate(shellTitle, max: Self.maxTabTitleLength)
+        }
+        let home = NSHomeDirectory()
+        if path == home {
+            path = "~"
+        } else if path.hasPrefix(home + "/") {
+            path = "~" + path.dropFirst(home.count)
+        }
+        return "\(NSUserName())@\(Self.tailTruncate(path, max: Self.maxTabTitleLength))"
+    }
+
+    /// 页签名最大长度（超出省略左侧）
+    static let maxTabTitleLength = 24
+
+    /// OSC 7 上报路径清理：file:// URL 还原为绝对路径
+    static func cleanReportedPath(_ raw: String) -> String? {
+        if raw.hasPrefix("file://") {
+            return URL(string: raw)?.path
+        }
+        return raw.hasPrefix("/") ? raw : nil
+    }
+
+    /// 从 shell 窗口标题解析路径（兼容 oh-my-zsh 的 "user@host:dir" 格式）
+    static func pathFromWindowTitle(_ title: String) -> String? {
+        guard let atIndex = title.firstIndex(of: "@"),
+              let colonIndex = title.firstIndex(of: ":"),
+              colonIndex > atIndex else { return nil }
+        let path = String(title[title.index(after: colonIndex)...])
+        return (path.hasPrefix("/") || path.hasPrefix("~")) ? path : nil
+    }
+
+    /// 超长时省略左侧保留右侧："…" + 尾部
+    static func tailTruncate(_ text: String, max: Int) -> String {
+        guard text.count > max else { return text }
+        return "…" + text.suffix(max - 1)
+    }
+
     // MARK: - 输入注入
 
     /// 向终端发送原始文本

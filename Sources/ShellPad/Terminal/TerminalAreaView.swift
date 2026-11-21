@@ -136,11 +136,11 @@ private struct TerminalTabButton: View {
             Circle()
                 .fill(controller.shellExited ? Color.red : Color.green)
                 .frame(width: 6, height: 6)
-            Text(controller.shellTitle)
+            Text(controller.tabTitle)
                 .font(.system(size: 11, weight: isActive ? .semibold : .regular))
                 .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 120)
+                .truncationMode(.tail)
+                .frame(maxWidth: 180)
             if hovering || isActive {
                 Button {
                     onClose()
@@ -182,10 +182,10 @@ private struct ActiveShellStatus: View {
             Circle()
                 .fill(controller.shellExited ? Color.red : Color.green)
                 .frame(width: 7, height: 7)
-            Text(controller.shellTitle)
+            Text(controller.tabTitle)
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(.tail)
         }
     }
 }
