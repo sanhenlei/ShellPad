@@ -72,6 +72,7 @@ cat > "$APP_ROOT/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>$APP_NAME</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundleName</key><string>$APP_NAME</string>
     <key>CFBundleDisplayName</key><string>$APP_NAME</string>
@@ -84,6 +85,13 @@ cat > "$APP_ROOT/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# 应用图标
+if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
+  cp "$ROOT/Resources/AppIcon.icns" "$APP_ROOT/Contents/Resources/AppIcon.icns"
+else
+  echo "警告：缺少 Resources/AppIcon.icns（可用 scripts/make_icon.swift 重新生成）"
+fi
 
 # ---------- 5. 清理 $HOME rpath（防止家目录路径泄漏进二进制） ----------
 while IFS= read -r rpath; do
