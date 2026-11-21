@@ -1,0 +1,88 @@
+import Foundation
+
+/// 应用设置：UserDefaults 持久化（自用直发版，无沙盒书签需求）
+@MainActor
+public final class ShellPadSettings: ObservableObject {
+    public static let shared = ShellPadSettings()
+
+    private enum Keys {
+        static let libraryWorkdirPath = "shellpad.library.workdirPath"
+        static let filePanelPosition = "shellpad.filesPanelPosition"
+        static let terminalFontSize = "shellpad.terminal.fontSize"
+        static let terminalFontFamily = "shellpad.terminal.fontFamily"
+        static let terminalTheme = "shellpad.terminal.theme"
+        static let filePanelLastPath = "shellpad.filePanel.lastPath"
+        static let filePanelVisible = "shellpad.filePanel.visible"
+        static let filePanelBookmarks = "shellpad.filePanel.bookmarks"
+    }
+
+    private let defaults: UserDefaults
+
+    /// 资料库工作目录（与 ApexTerm 资料库工作台同格式，可共用同一目录）
+    @Published public var libraryWorkdirPath: String {
+        didSet { defaults.set(libraryWorkdirPath, forKey: Keys.libraryWorkdirPath) }
+    }
+
+    /// 文件面板停靠位置：top / bottom / left / right
+    @Published public var filePanelPosition: String {
+        didSet { defaults.set(filePanelPosition, forKey: Keys.filePanelPosition) }
+    }
+
+    /// 终端等宽字体族（空 = 系统等宽 SF Mono）
+    @Published public var terminalFontFamily: String {
+        didSet { defaults.set(terminalFontFamily, forKey: Keys.terminalFontFamily) }
+    }
+
+    /// 终端字号
+    @Published public var terminalFontSize: Double {
+        didSet { defaults.set(terminalFontSize, forKey: Keys.terminalFontSize) }
+    }
+
+    /// 终端配色主题名
+    @Published public var terminalTheme: String {
+        didSet { defaults.set(terminalTheme, forKey: Keys.terminalTheme) }
+    }
+
+    /// 文件面板记住的上次浏览路径
+    @Published public var filePanelLastPath: String {
+        didSet { defaults.set(filePanelLastPath, forKey: Keys.filePanelLastPath) }
+    }
+
+    /// 文件面板是否显示
+    @Published public var filePanelVisible: Bool {
+        didSet { defaults.set(filePanelVisible, forKey: Keys.filePanelVisible) }
+    }
+
+    /// 文件面板书签路径列表
+    @Published public var filePanelBookmarks: [String] {
+        didSet {
+            if let data = try? JSONEncoder().encode(filePanelBookmarks) {
+                defaults.set(data, forKey: Keys.filePanelBookmarks)
+            }
+        }
+    }
+
+    /// 默认工作目录：与 ApexTerm 资料库工作台一致（~/Documents/AetherTerm）
+    public static var defaultLibraryWorkdirPath: String {
+        NSString(string: NSHomeDirectory())
+            .appendingPathComponent("Documents/AetherTerm")
+    }
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        libraryWorkdirPath = defaults.string(forKey: Keys.libraryWorkdirPath) ?? ""
+        filePanelPosition = defaults.string(forKey: Keys.filePanelPosition) ?? "bottom"
+        terminalFontFamily = defaults.string(forKey: Keys.terminalFontFamily) ?? ""
+        let storedSize = defaults.double(forKey: Keys.terminalFontSize)
+        terminalFontSize = storedSize > 0 ? storedSize : AppInfo.defaultTerminalFontSize
+        terminalTheme = defaults.string(forKey: Keys.terminalTheme) ?? "default"
+        filePanelLastPath = defaults.string(forKey: Keys.filePanelLastPath) ?? ""
+        filePanelVisible = defaults.bool(forKey: Keys.filePanelVisible)
+        if let data = defaults.data(forKey: Keys.filePanelBookmarks),
+           let list = try? JSONDecoder().decode([String].self, from: data) {
+            filePanelBookmarks = list
+        } else {
+            filePanelBookmarks = []
+        }
+    }
+}

@@ -1,0 +1,89 @@
+import AppKit
+import ShellPadCore
+import SwiftUI
+
+/// 设置窗口：资料库 / 终端 / 文件面板
+struct SettingsView: View {
+    @ObservedObject private var settings = ShellPadSettings.shared
+    @ObservedObject private var library = LibraryStore.shared
+
+    private let monoFamilies = ["", "Menlo", "Monaco", "Courier New", "Andale Mono"]
+
+    var body: some View {
+        TabView {
+            Form {
+                Section("资料库工作目录") {
+                    HStack {
+                        Text(library.workdirURL?.path ?? "未配置")
+                            .font(.system(size: 11, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(library.workdirURL == nil ? .secondary : .primary)
+                        Spacer()
+                        Button("更改…") { chooseWorkdir() }
+                        if library.workdirURL != nil {
+                            Button("断开", role: .destructive) { library.disconnect() }
+                        }
+                    }
+                    Text("目录下 commands/ 与 notes/ 作为命令与笔记来源，与 ApexTerm 资料库工作台格式互通。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("资料库", systemImage: "books.vertical") }
+
+            Form {
+                Section("终端") {
+                    Picker("等宽字体", selection: $settings.terminalFontFamily) {
+                        Text("系统等宽（SF Mono）").tag("")
+                        ForEach(monoFamilies.dropFirst(), id: \.self) { family in
+                            Text(family).tag(family)
+                        }
+                    }
+                    Picker("字号", selection: $settings.terminalFontSize) {
+                        ForEach(Array(stride(from: 10.0, through: 18.0, by: 1.0)), id: \.self) { size in
+                            Text("\(Int(size)) pt").tag(size)
+                        }
+                    }
+                    Picker("配色主题", selection: $settings.terminalTheme) {
+                        ForEach(TerminalTheme.builtIn) { theme in
+                            Text(theme.title).tag(theme.key)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("终端", systemImage: "terminal") }
+
+            Form {
+                Section("文件面板") {
+                    Picker("停靠位置", selection: $settings.filePanelPosition) {
+                        Text("下方").tag("bottom")
+                        Text("上方").tag("top")
+                        Text("左侧").tag("left")
+                        Text("右侧").tag("right")
+                    }
+                    Toggle("启动时显示文件面板", isOn: $settings.filePanelVisible)
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("文件面板", systemImage: "folder") }
+        }
+        .frame(width: 480, height: 320)
+    }
+
+    private func chooseWorkdir() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "选择资料库工作目录"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try library.configure(workdir: url)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+}
