@@ -167,9 +167,25 @@ final class TerminalController: ObservableObject {
         terminalView?.send(txt: text)
     }
 
-    /// 注入命令：Ctrl+U（\\u{15}）清掉半输入行，executeNow 时追加换行立即执行
+    /// 注入命令：Ctrl+U（\\u{15}）清掉半输入行。
+    /// shell 开启括号粘贴模式（zsh/bash5 默认开启）时用 ESC[200~…ESC[201~ 包裹：
+    /// 多行命令整体进入编辑缓冲（换行不触发执行），一次回车由 shell 完整解析，
+    /// for 循环等跨行语法正确；未开启时退回逐字符注入（行为与旧版一致）。
     func insertCommand(_ command: String, executeNow: Bool) {
-        let payload = "\u{15}" + command + (executeNow ? "\n" : "")
-        send(text: payload)
+        let bracketed = terminalView?.terminalStateSnapshot().bracketedPasteMode ?? false
+        send(text: Self.insertionPayload(command: command, executeNow: executeNow, bracketedPaste: bracketed))
+    }
+
+    static func insertionPayload(command: String, executeNow: Bool, bracketedPaste: Bool) -> String {
+        var payload = "\u{15}"
+        if bracketedPaste {
+            payload += "\u{1b}[200~" + command + "\u{1b}[201~"
+        } else {
+            payload += command
+        }
+        if executeNow {
+            payload += "\n"
+        }
+        return payload
     }
 }
