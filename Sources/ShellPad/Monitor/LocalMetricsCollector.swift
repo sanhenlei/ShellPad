@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ShellPadCore
 
@@ -33,6 +34,8 @@ final class LocalMetricsCollector: ObservableObject {
     }
 
     private func sample() async {
+        // 应用不在前台时暂停采样（胶囊不可见，避免后台无谓的进程拉起开销）
+        guard NSApp.isActive else { return }
         guard let raw = try? await runner.execute(AgentlessMonitor.macosProbeCommand) else { return }
         var netState = self.netState
         let snapshot = monitor.parseMacOSOutput(raw, prevNet: &netState)
