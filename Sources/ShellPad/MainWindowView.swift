@@ -1,9 +1,10 @@
+import AppKit
 import ShellPadCore
 import SwiftUI
 
-/// 主窗口：左侧资料库面板（命令/笔记）+ 右侧工作区（终端 + 可停靠文件面板）
+/// 主窗口：左侧资料库面板（固定宽度，可拖拽调整）+ 右侧工作区（终端标签 + 可停靠文件面板）
 struct MainWindowView: View {
-    @StateObject private var terminal = TerminalController()
+    @StateObject private var tabStore = TerminalTabStore()
     @StateObject private var library = LibraryStore.shared
     @StateObject private var metrics = LocalMetricsCollector()
     @ObservedObject private var settings = ShellPadSettings.shared
@@ -12,14 +13,16 @@ struct MainWindowView: View {
     private let commandRunner = LocalCommandRunner()
 
     var body: some View {
-        HSplitView {
+        HStack(spacing: 0) {
             LibrarySidebarView(store: library) { command, executeNow in
-                terminal.insertCommand(command, executeNow: executeNow)
+                tabStore.activeTab?.controller.insertCommand(command, executeNow: executeNow)
             }
-            .frame(minWidth: 220, idealWidth: 280)
+            .frame(width: settings.sidebarWidth)
+
+            SidebarResizeHandle(width: $settings.sidebarWidth)
 
             workspaceArea
-                .frame(minWidth: 480, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear { metrics.start() }
         .onDisappear { metrics.stop() }
@@ -28,11 +31,11 @@ struct MainWindowView: View {
         }
     }
 
-    // MARK: - 工作区（终端 + 可选停靠文件面板）
+    // MARK: - 工作区（终端标签 + 可选停靠文件面板）
 
     @ViewBuilder
     private var workspaceArea: some View {
-        let terminalArea = TerminalAreaView(controller: terminal) {
+        let terminalArea = TerminalAreaView(store: tabStore) {
             showInspector = true
         }
         .environmentObject(metrics)
@@ -70,84 +73,30 @@ struct MainWindowView: View {
     }
 }
 
-/// 终端区域：顶部状态条（指标胶囊 + shell 状态 + 文件面板 + 监视中心 + 重开）+ SwiftTerm 视图
-struct TerminalAreaView: View {
-    @ObservedObject var controller: TerminalController
-    let onOpenInspector: () -> Void
-
-    @ObservedObject private var settings = ShellPadSettings.shared
-    @EnvironmentObject private var metrics: LocalMetricsCollector
+/// 侧栏与工作区之间的拖拽调宽手柄（悬停显示左右箭头光标）
+struct SidebarResizeHandle: View {
+    @Binding var width: Double
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                MetricCapsuleView(historyStore: metrics.history, onOpenInspector: onOpenInspector)
-
-                Spacer()
-
-                Circle()
-                    .fill(controller.shellExited ? Color.red : Color.green)
-                    .frame(width: 7, height: 7)
-                Text(controller.shellTitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                filePanelMenu
-
-                PadIconButton(icon: "list.bullet.rectangle.portrait", label: "进程与服务监视中心 (⌘I)", size: 26, iconSize: 12) {
-                    onOpenInspector()
-                }
-                .keyboardShortcut("i", modifiers: .command)
-
-                PadIconButton(icon: "arrow.triangle.2.circlepath", label: "重开 Shell", size: 26, iconSize: 12) {
-                    controller.restartShell()
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .overlay(alignment: .bottom) { Divider() }
-
-            TerminalHostView(controller: controller)
-                .id(controller.sessionID)
-        }
-    }
-
-    private var filePanelMenu: some View {
-        Menu {
-            Button {
-                settings.filePanelVisible.toggle()
-            } label: {
-                if settings.filePanelVisible {
-                    Label("隐藏文件面板", systemImage: "checkmark.rectangle")
+        Rectangle()
+            .fill(Color.clear)
+            .frame(width: 6)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering {
+                    NSCursor.resizeLeftRight.push()
                 } else {
-                    Text("显示文件面板")
+                    NSCursor.pop()
                 }
             }
-            Divider()
-            Text("停靠位置")
-            ForEach([("bottom", "下方"), ("top", "上方"), ("left", "左侧"), ("right", "右侧")], id: \.0) { key, title in
-                Button {
-                    settings.filePanelPosition = key
-                    settings.filePanelVisible = true
-                } label: {
-                    if settings.filePanelPosition == key {
-                        Label(title, systemImage: "checkmark")
-                    } else {
-                        Text(title)
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        width = width + value.translation.width
                     }
-                }
+            )
+            .overlay(alignment: .leading) {
+                Divider()
             }
-        } label: {
-            Image(systemName: "folder")
-                .font(.system(size: 12))
-                .frame(width: 26, height: 26)
-                .background(RoundedRectangle(cornerRadius: 6).fill(PadStyle.subtleSurface))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(PadStyle.border.opacity(0.5)))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("文件面板")
     }
 }

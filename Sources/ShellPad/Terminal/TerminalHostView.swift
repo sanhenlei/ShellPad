@@ -3,15 +3,24 @@ import ShellPadCore
 import SwiftTerm
 import SwiftUI
 
-/// SwiftTerm 本地终端视图的 SwiftUI 桥接（外观统一由 TerminalController.applyAppearance 应用）
+/// SwiftTerm 本地终端视图的 SwiftUI 桥接（按标签复用 NSView）。
+/// 标签切换时 SwiftUI 销毁旧的 representable、为新的标签调用 makeNSView——
+/// 若 controller 已持有视图则原样复用（processDelegate 重新接线），shell 不受影响。
 struct TerminalHostView: NSViewRepresentable {
-    @ObservedObject var controller: TerminalController
+    @ObservedObject var tab: TerminalTab
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(controller: controller)
+        Coordinator(controller: tab.controller)
     }
 
     func makeNSView(context: Context) -> LocalProcessTerminalView {
+        let controller = tab.controller
+        if let existing = controller.terminalView {
+            // 标签切换复用：视图从旧层级移出后重新挂载
+            existing.processDelegate = context.coordinator
+            controller.applyColors(to: existing)
+            return existing
+        }
         let view = LocalProcessTerminalView(frame: .zero)
         view.processDelegate = context.coordinator
         controller.attach(view)
@@ -19,8 +28,8 @@ struct TerminalHostView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: LocalProcessTerminalView, context: Context) {
-        // 设置变化时热更新字体与配色
-        controller.applyAppearance(to: nsView)
+        // 设置变化时热更新字体与配色（仅激活标签的 representable 存在于视图层级）
+        tab.controller.applyAppearance(to: nsView)
     }
 
     // MARK: - 委托

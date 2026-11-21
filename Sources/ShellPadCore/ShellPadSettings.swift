@@ -14,6 +14,7 @@ public final class ShellPadSettings: ObservableObject {
         static let filePanelLastPath = "shellpad.filePanel.lastPath"
         static let filePanelVisible = "shellpad.filePanel.visible"
         static let filePanelBookmarks = "shellpad.filePanel.bookmarks"
+        static let sidebarWidth = "shellpad.sidebar.width"
     }
 
     private let defaults: UserDefaults
@@ -62,6 +63,18 @@ public final class ShellPadSettings: ObservableObject {
         }
     }
 
+    /// 资料库侧栏固定宽度（打开/关闭文件面板不影响它，右侧工作区自动伸缩）
+    @Published public var sidebarWidth: Double {
+        didSet {
+            let clamped = min(max(sidebarWidth, Self.sidebarWidthRange.lowerBound), Self.sidebarWidthRange.upperBound)
+            if clamped != sidebarWidth { sidebarWidth = clamped }
+            defaults.set(sidebarWidth, forKey: Keys.sidebarWidth)
+        }
+    }
+
+    /// 侧栏宽度可调范围
+    public static let sidebarWidthRange: ClosedRange<Double> = 200...520
+
     /// 默认工作目录：与 ApexTerm 资料库工作台一致（~/Documents/AetherTerm）
     public static var defaultLibraryWorkdirPath: String {
         NSString(string: NSHomeDirectory())
@@ -84,5 +97,7 @@ public final class ShellPadSettings: ObservableObject {
         } else {
             filePanelBookmarks = []
         }
+        let storedSidebarWidth = defaults.double(forKey: Keys.sidebarWidth)
+        sidebarWidth = Self.sidebarWidthRange.contains(storedSidebarWidth) ? storedSidebarWidth : 280
     }
 }

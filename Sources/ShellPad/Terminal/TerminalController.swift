@@ -17,7 +17,8 @@ final class TerminalController: ObservableObject {
     /// 终端视图标识：重开 shell 时更换 id 让 SwiftUI 重建视图
     @Published private(set) var sessionID = UUID()
 
-    weak var terminalView: LocalProcessTerminalView?
+    /// 当前终端视图（强持有：切换标签页时视图离开视图层级，但 shell 与输出解析持续存活）
+    private(set) var terminalView: LocalProcessTerminalView?
 
     /// 用户默认登录 shell（$SHELL），回退 /bin/zsh
     static let defaultShell: String = {
@@ -101,8 +102,14 @@ final class TerminalController: ObservableObject {
 
     /// 重开 shell：终止旧进程并重建终端视图
     func restartShell() {
-        terminalView?.terminate()
+        shutdownSession()
         sessionID = UUID()
+    }
+
+    /// 关闭会话（关闭标签页时调用）：终止 shell 并释放视图
+    func shutdownSession() {
+        terminalView?.terminate()
+        terminalView = nil
     }
 
     // MARK: - 输入注入

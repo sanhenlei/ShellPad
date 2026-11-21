@@ -1,18 +1,26 @@
 import ShellPadCore
 import SwiftUI
 
-/// 左侧资料库面板：命令/笔记浏览、搜索、发送到终端
+/// 左侧资料库面板：命令/笔记两个页签切换浏览、搜索、发送到终端
 struct LibrarySidebarView: View {
     @ObservedObject var store: LibraryStore
     /// 注入终端回调：(命令文本, 是否立即执行)
     let onInsert: (String, Bool) -> Void
 
+    @State private var section: SidebarSection = .commands
     @State private var searchText = ""
     @State private var editorRoute: EditorRoute?
     @State private var variablePrompt: VariablePrompt?
     @State private var pendingDelete: LibraryFile?
     @State private var showWorkdirSheet = false
     @State private var errorText: String?
+    @State private var collapsedGroups: Set<String> = []
+
+    enum SidebarSection: String, CaseIterable, Identifiable {
+        case commands = "命令"
+        case notes = "笔记"
+        var id: String { rawValue }
+    }
 
     enum EditorRoute: Identifiable {
         case command(LibraryFile?)
@@ -33,9 +41,22 @@ struct LibrarySidebarView: View {
         let executeNow: Bool
     }
 
+    private var activeKind: LibraryFileKind {
+        section == .commands ? .command : .note
+    }
+
+    private var activeFiles: [LibraryFile] {
+        filtered(section == .commands ? store.commands : store.notes)
+    }
+
+    private var activeGroups: [String] {
+        section == .commands ? store.commandGroups : store.noteGroups
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+            sectionPicker
             Divider()
 
             if store.workdirURL == nil {
@@ -49,7 +70,6 @@ struct LibrarySidebarView: View {
             Divider()
             footerBar
         }
-        .frame(minWidth: 220, idealWidth: 280)
         .sheet(item: $editorRoute) { route in
             switch route {
             case .command(let file):
@@ -103,8 +123,11 @@ struct LibrarySidebarView: View {
                 Button("新建命令") { editorRoute = .command(nil) }
                 Button("新建笔记") { editorRoute = .note(nil) }
                 Divider()
-                Button("新建命令分组…") { editorRoute = .command(makeUntitledGroupTrigger()) }
-                Button("新建笔记分组…") { editorRoute = .note(makeUntitledGroupTrigger()) }
+                if section == .commands {
+                    Button("新建命令分组…") { editorRoute = .command(groupCreatorTrigger()) }
+                } else {
+                    Button("新建笔记分组…") { editorRoute = .note(groupCreatorTrigger()) }
+                }
             } label: {
                 Image(systemName: "plus")
             }
@@ -117,15 +140,27 @@ struct LibrarySidebarView: View {
         .padding(.vertical, 8)
     }
 
-    /// 占位：新建分组经由编辑器里“新建分组”选项完成，这里给一个空命令快速入口
-    private func makeUntitledGroupTrigger() -> LibraryFile? { nil }
+    /// 占位：新建分组经由编辑器里“新建分组”选项完成，这里给一个空快速入口
+    private func groupCreatorTrigger() -> LibraryFile? { nil }
+
+    private var sectionPicker: some View {
+        Picker("分类", selection: $section) {
+            ForEach(SidebarSection.allCases) { section in
+                Text(section.rawValue).tag(section)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
 
     private var searchBar: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .font(.system(size: 11))
-            TextField("搜索命令或笔记", text: $searchText)
+            TextField(section == .commands ? "搜索命令" : "搜索笔记", text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
             if !searchText.isEmpty {
@@ -147,14 +182,41 @@ struct LibrarySidebarView: View {
     private var fileList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
-                section(title: "命令", systemImage: "terminal", files: filtered(store.commands), groups: store.commandGroups, kind: .command)
-                section(title: "笔记", systemImage: "doc.text", files: filtered(store.notes), groups: store.noteGroups, kind: .note)
-                if filtered(store.commands).isEmpty && filtered(store.notes).isEmpty {
+                ForEach(groupedFiles(files: activeFiles, allGroups: activeGroups), id: \.name) { group in
+                    DisclosureGroup(isExpanded: binding(for: group.name)) {
+                        ForEach(group.files) { file in
+                            if activeKind == .command {
+                                CommandRow(file: file) { executeNow in
+                                    sendCommand(file, executeNow: executeNow)
+                                } onEdit: {
+                                    editorRoute = .command(file)
+                                } onMove: { target in
+                                    move(file, toGroup: target)
+                                } onDelete: {
+                                    pendingDelete = file
+                                }
+                            } else {
+                                NoteRow(file: file) {
+                                    editorRoute = .note(file)
+                                } onMove: { target in
+                                    move(file, toGroup: target)
+                                } onDelete: {
+                                    pendingDelete = file
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(group.name ?? "未分组", systemImage: "folder")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                }
+
+                if activeFiles.isEmpty {
                     VStack(spacing: 8) {
-                        Image(systemName: searchText.isEmpty ? "tray" : "magnifyingglass")
+                        Image(systemName: searchText.isEmpty ? emptyIcon : "magnifyingglass")
                             .font(.system(size: 22))
                             .foregroundStyle(.secondary)
-                        Text(searchText.isEmpty ? "还没有命令或笔记" : "没有匹配的结果")
+                        Text(emptyText)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -167,44 +229,13 @@ struct LibrarySidebarView: View {
         }
     }
 
-    @ViewBuilder
-    private func section(title: String, systemImage: String, files: [LibraryFile], groups: [String], kind: LibraryFileKind) -> some View {
-        if !files.isEmpty {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.top, 8)
+    private var emptyIcon: String {
+        section == .commands ? "terminal" : "doc.text"
+    }
 
-            ForEach(groupedFiles(files: files, allGroups: groups), id: \.name) { group in
-                DisclosureGroup(isExpanded: binding(for: group.name)) {
-                    ForEach(group.files) { file in
-                        if kind == .command {
-                            CommandRow(file: file) { executeNow in
-                                sendCommand(file, executeNow: executeNow)
-                            } onEdit: {
-                                editorRoute = .command(file)
-                            } onMove: { target in
-                                move(file, toGroup: target)
-                            } onDelete: {
-                                pendingDelete = file
-                            }
-                        } else {
-                            NoteRow(file: file) {
-                                editorRoute = .note(file)
-                            } onMove: { target in
-                                move(file, toGroup: target)
-                            } onDelete: {
-                                pendingDelete = file
-                            }
-                        }
-                    }
-                } label: {
-                    Label(group.name ?? "未分组", systemImage: "folder")
-                        .font(.system(size: 12, weight: .medium))
-                }
-            }
-        }
+    private var emptyText: String {
+        if !searchText.isEmpty { return "没有匹配的结果" }
+        return section == .commands ? "还没有命令，点右上角 + 新建" : "还没有笔记，点右上角 + 新建"
     }
 
     // MARK: - 底部
@@ -278,10 +309,9 @@ struct LibrarySidebarView: View {
         return result
     }
 
-    @State private var collapsedGroups: Set<String> = []
-
+    /// 折叠状态按页签隔离（命令与笔记可有同名分组）
     private func binding(for group: String?) -> Binding<Bool> {
-        let key = group ?? "·未分组·"
+        let key = "\(section.rawValue)|\(group ?? "·未分组·")"
         return Binding(
             get: { !collapsedGroups.contains(key) },
             set: { expanded in
@@ -394,8 +424,7 @@ struct CommandRow: View {
     private var moveMenu: some View {
         Menu("移动到分组") {
             Button("未分组") { onMove(nil) }
-            let groups = (file.kind == .command ? LibraryStore.shared.commandGroups : LibraryStore.shared.noteGroups)
-                .filter { $0 != file.group }
+            let groups = LibraryStore.shared.commandGroups.filter { $0 != file.group }
             ForEach(groups, id: \.self) { group in
                 Button(group) { onMove(group) }
             }
@@ -403,7 +432,7 @@ struct CommandRow: View {
     }
 }
 
-/// 笔记行：双击/回车打开编辑器
+/// 笔记行：双击打开编辑器
 struct NoteRow: View {
     let file: LibraryFile
     let onEdit: () -> Void
