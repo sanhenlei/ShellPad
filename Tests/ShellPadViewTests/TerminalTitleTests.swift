@@ -55,7 +55,7 @@ final class TerminalTitleTests: XCTestCase {
         controller.shellTitle = "wjh@wxl:/Users/wjh/work"
         controller.currentDirectory = nil
 
-        XCTAssertEqual(controller.tabTitle, "\(NSUserName())@\(TerminalController.tailTruncate("/Users/wjh/work", max: 24))")
+        XCTAssertEqual(controller.tabTitle, "\(NSUserName())@~/work", "标题解析出的路径同样缩写家目录")
     }
 
     func testTabTitleFallsBackToTruncatedShellTitle() {

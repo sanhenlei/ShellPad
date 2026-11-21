@@ -2,6 +2,7 @@ import XCTest
 @testable import ShellPad
 
 /// 命令注入 payload 的括号粘贴回归测试
+@MainActor
 final class InsertionPayloadTests: XCTestCase {
 
     func testBracketedFillWithoutExecute() {
