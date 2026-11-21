@@ -69,7 +69,12 @@ struct MainWindowView: View {
     }
 
     private var filePanel: some View {
-        FilePanelView()
+        FilePanelView { path in
+            // 当前激活终端页签执行 cd（Ctrl+U 清行由 insertCommand 处理）
+            guard let controller = tabStore.activeTab?.controller else { return }
+            let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            controller.insertCommand("cd \(quoted)", executeNow: true)
+        }
     }
 }
 

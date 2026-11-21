@@ -5,6 +5,8 @@ import SwiftUI
 /// 本地文件面板：目录浏览 / 增删改 / 拖拽（移植自 ApexTerm SFTP 面板，后端换 FileManager）
 struct FilePanelView: View {
     private let backend = LocalFileBackend.shared
+    /// 将路径发往当前激活终端执行 cd
+    let onOpenInTerminal: (String) -> Void
 
     @ObservedObject private var settings = ShellPadSettings.shared
 
@@ -23,7 +25,8 @@ struct FilePanelView: View {
     @State private var pendingDelete: [FileEntry] = []
     @State private var deleteDialogVisible = false
 
-    init() {
+    init(onOpenInTerminal: @escaping (String) -> Void) {
+        self.onOpenInTerminal = onOpenInTerminal
         // 记住上次浏览路径，回退家目录
         let last = ShellPadSettings.shared.filePanelLastPath
         let home = NSHomeDirectory()
@@ -95,6 +98,10 @@ struct FilePanelView: View {
             .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6))
             .overlay {
                 RoundedRectangle(cornerRadius: 6).stroke(PadStyle.border.opacity(0.6))
+            }
+
+            PadIconButton(icon: "terminal", label: "在当前终端页签中打开此路径", size: 24, iconSize: 11) {
+                openInTerminal()
             }
 
             bookmarksMenu
@@ -318,6 +325,17 @@ struct FilePanelView: View {
 
     private func bookmarkName(for path: String) -> String {
         URL(fileURLWithPath: path).pathComponents.last ?? path
+    }
+
+    /// 让当前激活的终端页签 cd 到面板当前路径
+    private func openInTerminal() {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            errorText = "路径不存在或不是目录：\(path)"
+            return
+        }
+        onOpenInTerminal(path)
+        notice = "已在终端打开 \(URL(fileURLWithPath: path).lastPathComponent)"
     }
 
     private func handlePrimaryAction(_ entry: FileEntry) {
