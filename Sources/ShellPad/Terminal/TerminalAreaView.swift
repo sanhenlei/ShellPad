@@ -7,7 +7,6 @@ struct TerminalAreaView: View {
     let onOpenInspector: () -> Void
 
     @ObservedObject private var settings = ShellPadSettings.shared
-    @EnvironmentObject private var metrics: LocalMetricsCollector
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,13 +57,11 @@ struct TerminalAreaView: View {
 
     private var statusBar: some View {
         HStack(spacing: 10) {
-            MetricCapsuleView(historyStore: metrics.history, onOpenInspector: onOpenInspector)
-
-            Spacer()
-
             if let controller = store.activeTab?.controller {
                 ActiveShellStatus(controller: controller)
             }
+
+            Spacer()
 
             filePanelMenu
 

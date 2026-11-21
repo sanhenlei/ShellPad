@@ -21,7 +21,11 @@ struct TerminalHostView: NSViewRepresentable {
             controller.applyColors(to: existing)
             return existing
         }
-        let view = LocalProcessTerminalView(frame: .zero)
+        let view = LocalProcessTerminalView(frame: .zero, font: nil, options: {
+            var options = TerminalOptions()
+            options.scrollback = ShellPadSettings.shared.terminalScrollback
+            return options
+        }())
         view.processDelegate = context.coordinator
         controller.attach(view)
         return view

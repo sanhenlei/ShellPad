@@ -6,7 +6,6 @@ import SwiftUI
 struct MainWindowView: View {
     @StateObject private var tabStore = TerminalTabStore()
     @StateObject private var library = LibraryStore.shared
-    @StateObject private var metrics = LocalMetricsCollector()
     @ObservedObject private var settings = ShellPadSettings.shared
     @State private var showInspector = false
 
@@ -24,8 +23,6 @@ struct MainWindowView: View {
             workspaceArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onAppear { metrics.start() }
-        .onDisappear { metrics.stop() }
         .sheet(isPresented: $showInspector) {
             ProcessInspectorView(runner: commandRunner, isPresented: $showInspector)
         }
@@ -38,7 +35,6 @@ struct MainWindowView: View {
         let terminalArea = TerminalAreaView(store: tabStore) {
             showInspector = true
         }
-        .environmentObject(metrics)
 
         if settings.filePanelVisible {
             switch settings.filePanelPosition {

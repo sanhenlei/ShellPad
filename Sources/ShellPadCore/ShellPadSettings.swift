@@ -11,6 +11,7 @@ public final class ShellPadSettings: ObservableObject {
         static let terminalFontSize = "shellpad.terminal.fontSize"
         static let terminalFontFamily = "shellpad.terminal.fontFamily"
         static let terminalTheme = "shellpad.terminal.theme"
+        static let terminalScrollback = "shellpad.terminal.scrollback"
         static let filePanelLastPath = "shellpad.filePanel.lastPath"
         static let filePanelVisible = "shellpad.filePanel.visible"
         static let filePanelBookmarks = "shellpad.filePanel.bookmarks"
@@ -43,6 +44,18 @@ public final class ShellPadSettings: ObservableObject {
     @Published public var terminalTheme: String {
         didSet { defaults.set(terminalTheme, forKey: Keys.terminalTheme) }
     }
+
+    /// 终端回滚最大行数（重开 Shell 后生效）
+    @Published public var terminalScrollback: Int {
+        didSet {
+            let clamped = min(max(terminalScrollback, Self.scrollbackRange.lowerBound), Self.scrollbackRange.upperBound)
+            if clamped != terminalScrollback { terminalScrollback = clamped }
+            defaults.set(terminalScrollback, forKey: Keys.terminalScrollback)
+        }
+    }
+
+    /// 回滚行数可调范围
+    public static let scrollbackRange: ClosedRange<Int> = 100...10000
 
     /// 文件面板记住的上次浏览路径
     @Published public var filePanelLastPath: String {
@@ -89,6 +102,8 @@ public final class ShellPadSettings: ObservableObject {
         let storedSize = defaults.double(forKey: Keys.terminalFontSize)
         terminalFontSize = storedSize > 0 ? storedSize : AppInfo.defaultTerminalFontSize
         terminalTheme = defaults.string(forKey: Keys.terminalTheme) ?? "default"
+        let storedScrollback = defaults.integer(forKey: Keys.terminalScrollback)
+        terminalScrollback = Self.scrollbackRange.contains(storedScrollback) ? storedScrollback : 2000
         filePanelLastPath = defaults.string(forKey: Keys.filePanelLastPath) ?? ""
         filePanelVisible = defaults.bool(forKey: Keys.filePanelVisible)
         if let data = defaults.data(forKey: Keys.filePanelBookmarks),

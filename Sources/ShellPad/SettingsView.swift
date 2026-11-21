@@ -51,6 +51,16 @@ struct SettingsView: View {
                             Text(theme.title).tag(theme.key)
                         }
                     }
+                    Picker("回滚最大行数", selection: $settings.terminalScrollback) {
+                        Text("500 行").tag(500)
+                        Text("1000 行").tag(1000)
+                        Text("2000 行").tag(2000)
+                        Text("5000 行").tag(5000)
+                        Text("10000 行").tag(10000)
+                    }
+                    Text("回滚行数修改后，对重开 Shell 及新建页签生效。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
