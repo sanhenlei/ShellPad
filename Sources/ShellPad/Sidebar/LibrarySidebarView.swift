@@ -192,6 +192,14 @@ struct LibrarySidebarView: View {
 
     private var searchBar: some View {
         HStack(spacing: 6) {
+            PadIconButton(
+                icon: allGroupsExpanded ? "chevron.up.2" : "chevron.down.2",
+                label: allGroupsExpanded ? "全部折叠" : "全部展开",
+                size: 20,
+                iconSize: 9
+            ) {
+                setAllGroups(expanded: !allGroupsExpanded)
+            }
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .font(.system(size: 11))
@@ -210,6 +218,25 @@ struct LibrarySidebarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+
+    /// 当前页签可见分组的折叠键（含未分组）
+    private var activeExpandKeys: [String] {
+        groupedFiles(files: activeFiles, allGroups: activeGroups).map { expandKey($0.name) }
+    }
+
+    /// 当前页签是否所有分组均已展开
+    private var allGroupsExpanded: Bool {
+        activeExpandKeys.allSatisfy { !collapsedGroups.contains($0) }
+    }
+
+    /// 全部展开/折叠（含未分组，仅作用于当前页签）
+    private func setAllGroups(expanded: Bool) {
+        if expanded {
+            collapsedGroups.subtract(activeExpandKeys)
+        } else {
+            collapsedGroups.formUnion(activeExpandKeys)
+        }
     }
 
     // MARK: - 列表
@@ -350,13 +377,15 @@ struct LibrarySidebarView: View {
     }
 
     private func groupedFiles(files: [LibraryFile], allGroups: [String]) -> [GroupedFiles] {
-        var result: [GroupedFiles] = allGroups
-            .filter { group in files.contains { $0.group == group } }
-            .map { group in GroupedFiles(name: group, files: files.filter { $0.group == group }) }
+        var result: [GroupedFiles] = []
+        // 未分组固定显示在顶部（新建命令默认落在未分组，最常用）
         let ungrouped = files.filter { $0.group == nil }
         if !ungrouped.isEmpty {
             result.append(GroupedFiles(name: nil, files: ungrouped))
         }
+        result.append(contentsOf: allGroups
+            .filter { group in files.contains { $0.group == group } }
+            .map { group in GroupedFiles(name: group, files: files.filter { $0.group == group }) })
         return result
     }
 

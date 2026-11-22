@@ -113,6 +113,6 @@ public final class ShellPadSettings: ObservableObject {
             filePanelBookmarks = []
         }
         let storedSidebarWidth = defaults.double(forKey: Keys.sidebarWidth)
-        sidebarWidth = Self.sidebarWidthRange.contains(storedSidebarWidth) ? storedSidebarWidth : 280
+        sidebarWidth = Self.sidebarWidthRange.contains(storedSidebarWidth) ? storedSidebarWidth : 252
     }
 }
