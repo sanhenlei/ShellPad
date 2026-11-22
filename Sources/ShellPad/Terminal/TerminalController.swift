@@ -91,12 +91,13 @@ final class TerminalController: ObservableObject {
 
     private func startShell(in view: LocalProcessTerminalView) {
         shellExited = false
-        // environment 传 nil：由 SwiftTerm 注入默认环境（含 TERM=xterm-256color）并继承父进程；
+        // 环境沿用 SwiftTerm 默认（TERM=xterm-256color、COLORTERM、LANG、USER/HOME 白名单），
+        // 额外注入 CLICOLOR=1：与 Terminal.app 行为对齐，裸 zsh 机器上 ls 才会输出目录颜色；
         // 启动目录固定为家目录（App 进程 CWD 会随启动方式变化，Finder 启动时是 /）
         view.startProcess(
             executable: Self.defaultShell,
             args: ["-l"],
-            environment: nil,
+            environment: Terminal.getEnvironmentVariables(termName: "xterm-256color") + ["CLICOLOR=1"],
             execName: nil,
             currentDirectory: NSHomeDirectory()
         )
