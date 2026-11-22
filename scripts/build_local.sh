@@ -107,6 +107,11 @@ echo "==> ad-hoc 签名"
 codesign --force --deep --sign - "$APP_ROOT"
 codesign --verify --deep --strict "$APP_ROOT" && echo "==> 验签通过：valid on disk"
 
+# ---------- 6.5 生成根目录 zip（推 GitHub 供另一台电脑直接下载，免重复打包） ----------
+ZIP_PATH="$ROOT/$APP_NAME.app.zip"
+ditto -c -k --keepParent "$APP_ROOT" "$ZIP_PATH"
+echo "==> zip 已生成：$ZIP_PATH"
+
 # ---------- 7. 安装（默认执行，--no-install 跳过） ----------
 if [ "$NO_INSTALL" -eq 1 ]; then
   echo "==> 跳过安装（--no-install），产物在 $APP_ROOT"
