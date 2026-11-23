@@ -85,7 +85,8 @@ struct CommandEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 520, height: 360)
+        .frame(minWidth: 520, minHeight: 360)
+        .background(SheetResizer())
 
         .onAppear {
             if let file {

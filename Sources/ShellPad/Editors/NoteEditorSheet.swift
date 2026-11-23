@@ -75,7 +75,8 @@ struct NoteEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 720, height: 480)
+        .frame(minWidth: 720, minHeight: 480)
+        .background(SheetResizer())
         .onAppear {
             if let file {
                 title = file.title
@@ -95,18 +96,23 @@ struct NoteEditorSheet: View {
                 markdownTextEditor
                 Divider()
                 ScrollView {
-                    Markdown(content)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(4)
+                    markdownPreview(content)
                 }
             }
         case .preview:
             ScrollView {
-                Markdown(content)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(4)
+                markdownPreview(content)
             }
         }
+    }
+
+    /// 预览：自定义主题（代码块限高/复制按钮）+ 轻量语法高亮
+    private func markdownPreview(_ markdown: String) -> some View {
+        Markdown(markdown)
+            .markdownTheme(.notePreview)
+            .markdownCodeSyntaxHighlighter(NoteCodeHighlighter())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(4)
     }
 
     private var markdownTextEditor: some View {
