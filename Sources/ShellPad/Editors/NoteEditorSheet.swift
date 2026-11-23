@@ -15,6 +15,8 @@ struct NoteEditorSheet: View {
     @State private var newGroupName = ""
     @State private var mode: DisplayMode = .split
     @State private var errorText: String?
+    @State private var fullscreen = false
+    @State private var windowSize: CGSize = .zero
 
     enum DisplayMode: String, CaseIterable, Identifiable {
         case edit = "编辑"
@@ -30,8 +32,19 @@ struct NoteEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(file == nil ? "新建笔记" : "编辑笔记")
-                .font(.headline)
+            HStack {
+                Text(file == nil ? "新建笔记" : "编辑笔记")
+                    .font(.headline)
+                Spacer()
+                PadIconButton(
+                    icon: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    label: fullscreen ? "还原尺寸" : "铺满主窗口",
+                    size: 20,
+                    iconSize: 10
+                ) {
+                    withAnimation(.easeInOut(duration: 0.2)) { fullscreen.toggle() }
+                }
+            }
 
             HStack(spacing: 10) {
                 TextField("标题（即文件名）", text: $title)
@@ -75,10 +88,13 @@ struct NoteEditorSheet: View {
             }
         }
         .padding(20)
-        // 内容固定尺寸：sheet 呈现动画/窗口拖拽逐帧变宽时不再全量重排全文（曾因此 2FPS 卡死）
-        .frame(width: 720, height: 480)
+        // 内容固定尺寸：sheet 呈现动画逐帧变宽时不再全量重排全文（曾因此 2FPS 卡死）
+        // 铺满按钮切换到父窗口内容区尺寸（仅在其大于默认尺寸时生效）
+        .frame(
+            width: fullscreen && windowSize.width > 720 ? windowSize.width : 720,
+            height: fullscreen && windowSize.height > 480 ? windowSize.height : 480)
         .frame(minWidth: 720, minHeight: 480)
-        .background(SheetResizer())
+        .background(SheetResizer(onWindowGeometry: { windowSize = $0 }))
         .onAppear {
             if let file {
                 title = file.title
