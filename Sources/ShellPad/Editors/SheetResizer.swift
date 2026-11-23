@@ -41,7 +41,9 @@ struct SheetResizer: NSViewRepresentable {
 
         private func report() {
             guard let onWindowGeometry, let window else { return }
-            let size = window.contentRect(forFrameRect: window.frame).size
+            // sheet 的 window 是弹窗自身，铺满尺寸应取父主窗口的内容区
+            let host = window.sheetParent ?? window
+            let size = host.contentRect(forFrameRect: host.frame).size
             guard size != lastReported else { return }
             lastReported = size
             // 异步派发，避免在视图更新期同步改 SwiftUI 状态
