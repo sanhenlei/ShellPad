@@ -86,25 +86,54 @@ enum NoteCodeTokenizer {
 
 /// MarkdownUI 高亮器适配：token 着色为 Text
 struct NoteCodeHighlighter: CodeSyntaxHighlighter {
+    /// 同一代码块的着色结果缓存：sheet 呈现动画每帧重渲染，避免每帧重跑分词与拼接
+    private final class TextBox: NSObject {
+        let text: Text
+        init(_ text: Text) { self.text = text }
+    }
+
+    private static let cache = NSCache<NSString, TextBox>()
+
     func highlightCode(_ code: String, language: String?) -> Text {
+        let key = "\(language ?? "")\n\(code)" as NSString
+        if let cached = Self.cache.object(forKey: key) { return cached.text }
         let colors: [NoteCodeTokenKind: Color] = [
             .comment: .secondary, .string: .orange, .number: .teal, .keyword: .purple,
         ]
-        return NoteCodeTokenizer.tokens(in: code, language: language).reduce(Text("")) { partial, token in
+        let text = NoteCodeTokenizer.tokens(in: code, language: language).reduce(Text("")) { partial, token in
             guard let color = colors[token.kind] else { return partial + Text(token.text) }
             var attributed = AttributedString(token.text)
             attributed.foregroundColor = color
             return partial + Text(attributed)
         }
+        Self.cache.setObject(TextBox(text), forKey: key)
+        return text
     }
 }
 
 // MARK: - 代码块容器：最大高度限制 + 内部滚动 + 复制按钮
 
-/// ViewThatFits 让短代码保持自然高度，超高代码进入 ≤280pt 的内部滚动
+/// 高度预判选分支：短代码自然高度，长代码进入固定 280pt 的内部滚动
+/// （不用 ViewThatFits：它对长文本双分支双份排版，实测每帧布局成本约 40 倍，曾导致 sheet 呈现卡死）
 private struct NoteCodeBlock: View {
     let configuration: CodeBlockConfiguration
     @State private var copied = false
+
+    private static let heightCache = NSCache<NSString, NSNumber>()
+
+    /// 预估渲染高度：保守窄宽+行距补偿，只会偏大（偏大只会更早进滚动分支，安全）
+    private static func estimatedHeight(of code: String) -> CGFloat {
+        if let cached = heightCache.object(forKey: code as NSString) { return cached.doubleValue }
+        let attributed = NSAttributedString(
+            string: code,
+            attributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)])
+        let rect = attributed.boundingRect(
+            with: NSSize(width: 240, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin])
+        let height = ceil(rect.height * 1.3) + 24
+        heightCache.setObject(NSNumber(value: Double(height)), forKey: code as NSString)
+        return height
+    }
 
     private var content: some View {
         configuration.label
@@ -118,12 +147,15 @@ private struct NoteCodeBlock: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            content.fixedSize(horizontal: false, vertical: true)
-            ScrollView([.horizontal, .vertical]) {
-                content.fixedSize(horizontal: false, vertical: true)
+        Group {
+            if Self.estimatedHeight(of: configuration.content) <= 240 {
+                content
+            } else {
+                ScrollView([.horizontal, .vertical]) {
+                    content
+                }
+                .frame(height: 280)
             }
-            .frame(maxHeight: 280)
         }
         .background(
             RoundedRectangle(cornerRadius: 6)

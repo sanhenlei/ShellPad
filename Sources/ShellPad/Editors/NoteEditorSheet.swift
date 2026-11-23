@@ -75,6 +75,8 @@ struct NoteEditorSheet: View {
             }
         }
         .padding(20)
+        // 内容固定尺寸：sheet 呈现动画/窗口拖拽逐帧变宽时不再全量重排全文（曾因此 2FPS 卡死）
+        .frame(width: 720, height: 480)
         .frame(minWidth: 720, minHeight: 480)
         .background(SheetResizer())
         .onAppear {

@@ -85,6 +85,8 @@ struct CommandEditorSheet: View {
             }
         }
         .padding(20)
+        // 内容固定尺寸：同 NoteEditorSheet，避免呈现动画逐帧全量重排
+        .frame(width: 520, height: 360)
         .frame(minWidth: 520, minHeight: 360)
         .background(SheetResizer())
 
