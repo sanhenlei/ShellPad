@@ -7,14 +7,11 @@ struct CommandEditorSheet: View {
     let file: LibraryFile?
     let onDone: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var content = ""
     @State private var groupSelection = ""
     @State private var newGroupName = ""
     @State private var errorText: String?
-    @State private var fullscreen = false
-    @State private var windowSize: CGSize = .zero
 
     private enum GroupOption {
         static let none = ""
@@ -23,19 +20,8 @@ struct CommandEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(file == nil ? "新建命令" : "编辑命令")
-                    .font(.headline)
-                Spacer()
-                PadIconButton(
-                    icon: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                    label: fullscreen ? "还原尺寸" : "铺满主窗口",
-                    size: 20,
-                    iconSize: 10
-                ) {
-                    withAnimation(.easeInOut(duration: 0.2)) { fullscreen.toggle() }
-                }
-            }
+            Text(file == nil ? "新建命令" : "编辑命令")
+                .font(.headline)
 
             HStack(spacing: 10) {
                 TextField("标题（即文件名）", text: $title)
@@ -91,19 +77,15 @@ struct CommandEditorSheet: View {
 
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }
+                Button("取消", role: .cancel) { EditorWindow.closeActive() }
                 Button(file == nil ? "创建" : "保存", action: save)
                     .keyboardShortcut(.defaultAction)
                     .disabled(trimmedTitle.isEmpty)
             }
         }
         .padding(20)
-        // 内容固定尺寸：同 NoteEditorSheet，避免呈现动画逐帧全量重排；铺满按钮切换到父窗口内容区尺寸
-        .frame(
-            width: fullscreen && windowSize.width > 520 ? windowSize.width : 520,
-            height: fullscreen && windowSize.height > 360 ? windowSize.height : 360)
+        // 独立窗口呈现，内容随窗口拉伸
         .frame(minWidth: 520, minHeight: 360)
-        .background(SheetResizer(onWindowGeometry: { windowSize = $0 }))
 
         .onAppear {
             if let file {
@@ -142,7 +124,7 @@ struct CommandEditorSheet: View {
                 _ = try store.createFile(kind: .command, title: trimmedTitle, group: group, content: content)
             }
             onDone()
-            dismiss()
+            EditorWindow.closeActive()
         } catch {
             errorText = error.localizedDescription
         }

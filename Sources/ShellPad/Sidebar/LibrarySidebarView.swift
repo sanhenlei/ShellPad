@@ -24,7 +24,7 @@ struct LibrarySidebarView: View {
         var id: String { rawValue }
     }
 
-    enum EditorRoute: Identifiable {
+    enum EditorRoute: Identifiable, Equatable {
         case command(LibraryFile?)
         case note(LibraryFile?)
 
@@ -85,13 +85,19 @@ struct LibrarySidebarView: View {
             Divider()
             footerBar
         }
-        .sheet(item: $editorRoute) { route in
+        .onChange(of: editorRoute) { route in
+            guard let route else { return }
             switch route {
             case .command(let file):
-                CommandEditorSheet(store: store, file: file) { editorRoute = nil }
+                EditorWindow.present(title: file == nil ? "新建命令" : "编辑命令", minSize: CGSize(width: 520, height: 360)) {
+                    CommandEditorSheet(store: store, file: file) { editorRoute = nil }
+                }
             case .note(let file):
-                NoteEditorSheet(store: store, file: file) { editorRoute = nil }
+                EditorWindow.present(title: file == nil ? "新建笔记" : "编辑笔记", minSize: CGSize(width: 720, height: 480)) {
+                    NoteEditorSheet(store: store, file: file) { editorRoute = nil }
+                }
             }
+            editorRoute = nil
         }
         .sheet(item: $variablePrompt) { prompt in
             VariableInputSheet(prompt: prompt) { resolved in

@@ -15,8 +15,6 @@ struct NoteEditorSheet: View {
     @State private var newGroupName = ""
     @State private var mode: DisplayMode = .split
     @State private var errorText: String?
-    @State private var fullscreen = false
-    @State private var windowSize: CGSize = .zero
 
     enum DisplayMode: String, CaseIterable, Identifiable {
         case edit = "编辑"
@@ -32,19 +30,8 @@ struct NoteEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(file == nil ? "新建笔记" : "编辑笔记")
-                    .font(.headline)
-                Spacer()
-                PadIconButton(
-                    icon: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                    label: fullscreen ? "还原尺寸" : "铺满主窗口",
-                    size: 20,
-                    iconSize: 10
-                ) {
-                    withAnimation(.easeInOut(duration: 0.2)) { fullscreen.toggle() }
-                }
-            }
+            Text(file == nil ? "新建笔记" : "编辑笔记")
+                .font(.headline)
 
             HStack(spacing: 10) {
                 TextField("标题（即文件名）", text: $title)
@@ -81,20 +68,15 @@ struct NoteEditorSheet: View {
 
             HStack {
                 Spacer()
-                Button("取消", role: .cancel) { dismiss() }
+                Button("取消", role: .cancel) { EditorWindow.closeActive() }
                 Button(file == nil ? "创建" : "保存", action: save)
                     .keyboardShortcut(.defaultAction)
                     .disabled(trimmedTitle.isEmpty)
             }
         }
         .padding(20)
-        // 内容固定尺寸：sheet 呈现动画逐帧变宽时不再全量重排全文（曾因此 2FPS 卡死）
-        // 铺满按钮切换到父窗口内容区尺寸（仅在其大于默认尺寸时生效）
-        .frame(
-            width: fullscreen && windowSize.width > 720 ? windowSize.width : 720,
-            height: fullscreen && windowSize.height > 480 ? windowSize.height : 480)
+        // 独立窗口呈现，内容随窗口拉伸（最小尺寸约束窗口 sizeToContent）
         .frame(minWidth: 720, minHeight: 480)
-        .background(SheetResizer(onWindowGeometry: { windowSize = $0 }))
         .onAppear {
             if let file {
                 title = file.title
@@ -124,13 +106,21 @@ struct NoteEditorSheet: View {
         }
     }
 
-    /// 预览：自定义主题（代码块限高/复制按钮）+ 轻量语法高亮
+    /// 预览：自定义主题（代码块限高/复制按钮）+ 轻量语法高亮；背景框与左侧编辑器对称
     private func markdownPreview(_ markdown: String) -> some View {
         Markdown(markdown)
             .markdownTheme(.notePreview)
             .markdownCodeSyntaxHighlighter(NoteCodeHighlighter())
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(4)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.quaternary.opacity(0.3))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(.separator.opacity(0.5))
+            )
     }
 
     private var markdownTextEditor: some View {
@@ -175,7 +165,7 @@ struct NoteEditorSheet: View {
                 _ = try store.createFile(kind: .note, title: trimmedTitle, group: group, content: content.isEmpty ? "# 新笔记\n" : content)
             }
             onDone()
-            dismiss()
+            EditorWindow.closeActive()
         } catch {
             errorText = error.localizedDescription
         }
