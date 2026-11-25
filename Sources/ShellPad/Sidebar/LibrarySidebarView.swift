@@ -85,6 +85,7 @@ struct LibrarySidebarView: View {
             Divider()
             footerBar
         }
+        .background(PadStyle.sidebarSurface)
         .onChange(of: editorRoute) { route in
             guard let route else { return }
             switch route {
@@ -157,8 +158,17 @@ struct LibrarySidebarView: View {
 
     private var headerBar: some View {
         HStack(spacing: 6) {
+            Image(systemName: "books.vertical.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(PadStyle.accent)
             Text("资料库")
                 .font(.system(size: 13, weight: .semibold))
+            Text("\(activeFiles.count)")
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(PadStyle.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(PadStyle.subtleSurface, in: Capsule())
             Spacer()
             Menu {
                 Button("新建命令") { editorRoute = .command(nil) }
@@ -171,6 +181,13 @@ struct LibrarySidebarView: View {
                 }
             } label: {
                 Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 22, height: 22)
+                    .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.75)
+                    )
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -178,7 +195,7 @@ struct LibrarySidebarView: View {
             .help("新建命令 / 笔记 / 分组")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
     }
 
     /// 占位：新建分组经由编辑器里“新建分组”选项完成，这里给一个空快速入口
@@ -201,26 +218,39 @@ struct LibrarySidebarView: View {
             PadIconButton(
                 icon: allGroupsExpanded ? "chevron.up.2" : "chevron.down.2",
                 label: allGroupsExpanded ? "全部折叠" : "全部展开",
-                size: 20,
-                iconSize: 9
+                size: 22,
+                iconSize: 9.5
             ) {
-                setAllGroups(expanded: !allGroupsExpanded)
-            }
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .font(.system(size: 11))
-            TextField(section == .commands ? "搜索命令" : "搜索笔记", text: $searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                withAnimation(PadStyle.springSnappy) {
+                    setAllGroups(expanded: !allGroupsExpanded)
                 }
-                .buttonStyle(.plain)
             }
+
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .font(.system(size: 10.5))
+                TextField(section == .commands ? "搜索命令…" : "搜索笔记…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5))
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.75)
+            )
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -249,15 +279,20 @@ struct LibrarySidebarView: View {
 
     private var fileList: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
+            LazyVStack(alignment: .leading, spacing: 3) {
                 ForEach(groupedFiles(files: activeFiles, allGroups: activeGroups), id: \.name) { group in
                     let expanded = !collapsedGroups.contains(expandKey(group.name))
                     VStack(alignment: .leading, spacing: 2) {
                         GroupHeaderRow(
                             name: group.name,
+                            count: group.files.count,
                             expanded: expanded,
                             showActions: group.name != nil,
-                            onToggle: { toggleExpanded(group.name) },
+                            onToggle: {
+                                withAnimation(PadStyle.springSnappy) {
+                                    toggleExpanded(group.name)
+                                }
+                            },
                             onRename: {
                                 if let name = group.name {
                                     renameGroupSheet = GroupRenameRequest(kind: activeKind, name: name)
@@ -272,7 +307,11 @@ struct LibrarySidebarView: View {
                         if expanded {
                             ForEach(group.files) { file in
                                 if activeKind == .command {
-                                    CommandRow(file: file) { executeNow in
+                                    CommandRow(
+                                        file: file,
+                                        previewText: store.previewText(for: file),
+                                        availableGroups: store.commandGroups
+                                    ) { executeNow in
                                         sendCommand(file, executeNow: executeNow)
                                     } onEdit: {
                                         editorRoute = .command(file)
@@ -282,7 +321,11 @@ struct LibrarySidebarView: View {
                                         pendingDelete = file
                                     }
                                 } else {
-                                    NoteRow(file: file) {
+                                    NoteRow(
+                                        file: file,
+                                        previewText: store.previewText(for: file),
+                                        availableGroups: store.noteGroups
+                                    ) {
                                         editorRoute = .note(file)
                                     } onMove: { target in
                                         move(file, toGroup: target)
@@ -293,19 +336,20 @@ struct LibrarySidebarView: View {
                             }
                         }
                     }
+                    .padding(.bottom, 3)
                 }
 
                 if activeFiles.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: searchText.isEmpty ? emptyIcon : "magnifyingglass")
                             .font(.system(size: 22))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.secondary.opacity(0.6))
                         Text(emptyText)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 32)
+                    .padding(.top, 36)
                 }
             }
             .padding(.horizontal, 8)
@@ -344,6 +388,7 @@ struct LibrarySidebarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        .background(PadStyle.subtleSurface.opacity(0.4))
     }
 
     private var unconfiguredView: some View {
@@ -374,7 +419,10 @@ struct LibrarySidebarView: View {
     private func filtered(_ files: [LibraryFile]) -> [LibraryFile] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return files }
-        return files.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        return files.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || store.previewText(for: $0).localizedCaseInsensitiveContains(query)
+        }
     }
 
     private struct GroupedFiles {
@@ -466,6 +514,7 @@ struct LibrarySidebarView: View {
 /// 分组头行：点击切换展开；悬停右侧出现 ⋯ 操作菜单（重命名/删除）
 private struct GroupHeaderRow: View {
     let name: String?
+    let count: Int
     let expanded: Bool
     let showActions: Bool
     let onToggle: () -> Void
@@ -478,15 +527,19 @@ private struct GroupHeaderRow: View {
         HStack(spacing: 4) {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(expanded ? 90 : 0))
-                Image(systemName: "folder")
+                Image(systemName: expanded ? "folder.fill" : "folder")
                     .font(.system(size: 11))
-                    .foregroundStyle(.tint.opacity(0.8))
+                    .foregroundStyle(.tint.opacity(0.85))
                 Text(name ?? "未分组")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(PadStyle.primary.opacity(0.9))
                     .lineLimit(1)
+                Text("\(count)")
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(PadStyle.secondary.opacity(0.8))
                 Spacer(minLength: 2)
             }
             .contentShape(Rectangle())
@@ -509,7 +562,12 @@ private struct GroupHeaderRow: View {
                 .help("分组操作")
             }
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(hovering ? PadStyle.primary.opacity(0.04) : Color.clear)
+        )
         .onHover { hovering = $0 }
     }
 }
@@ -559,9 +617,11 @@ struct GroupRenameSheet: View {
     }
 }
 
-/// 命令行：仅标题（命令内容放悬停提示），尽量减少高度占用
+/// 命令行：双击触发输入到终端（⌥ 双击立即执行），右侧悬停按钮触发编辑
 struct CommandRow: View {
     let file: LibraryFile
+    let previewText: String
+    let availableGroups: [String]
     let onSend: (_ executeNow: Bool) -> Void
     let onEdit: () -> Void
     let onMove: (String?) -> Void
@@ -574,28 +634,40 @@ struct CommandRow: View {
             Image(systemName: "terminal.fill")
                 .font(.system(size: 11))
                 .foregroundStyle(.tint)
-                .opacity(0.8)
+                .opacity(0.85)
             Text(file.title)
                 .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(PadStyle.primary)
                 .lineLimit(1)
             Spacer(minLength: 4)
             if hovering {
                 Button {
-                    onSend(NSEvent.modifierFlags.contains(.option))
+                    onEdit()
                 } label: {
-                    Image(systemName: "arrow.right.to.line")
-                        .font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "pencil")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(PadStyle.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(PadStyle.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
                 .buttonStyle(.borderless)
-                .help("点击填入终端（不执行）；⌥ 点按立即执行")
+                .help("编辑命令")
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(hovering ? PadStyle.primary.opacity(0.06) : Color.clear)
+        )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { onEdit() }
-        .onHover { hovering = $0 }
-        .help(commandPreview)
+        .onTapGesture(count: 2) {
+            onSend(NSEvent.modifierFlags.contains(.option))
+        }
+        .onHover { hovering in
+            withAnimation(PadStyle.hoverTransition) { self.hovering = hovering }
+        }
+        .help("\(previewText)\n（双击填入终端；按住 ⌥ 双击立即执行）")
         .contextMenu {
             Button("输入到终端（不执行）") { onSend(false) }
             Button("立即执行") { onSend(true) }
@@ -607,18 +679,11 @@ struct CommandRow: View {
         }
     }
 
-    /// 悬停提示：命令首行内容（懒加载，不占卡片高度）
-    private var commandPreview: String {
-        guard let raw = try? LibraryStore.shared.read(file) else { return file.title }
-        let first = raw.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
-        return first.isEmpty ? file.title : first
-    }
-
     @ViewBuilder
     private var moveMenu: some View {
         Menu("移动到分组") {
             Button("未分组") { onMove(nil) }
-            let groups = LibraryStore.shared.commandGroups.filter { $0 != file.group }
+            let groups = availableGroups.filter { $0 != file.group }
             ForEach(groups, id: \.self) { group in
                 Button(group) { onMove(group) }
             }
@@ -626,9 +691,11 @@ struct CommandRow: View {
     }
 }
 
-/// 笔记行：双击打开编辑器
+/// 笔记行：保持双击打开编辑器，右侧悬停显示铅笔图标
 struct NoteRow: View {
     let file: LibraryFile
+    let previewText: String
+    let availableGroups: [String]
     let onEdit: () -> Void
     let onMove: (String?) -> Void
     let onDelete: () -> Void
@@ -637,25 +704,34 @@ struct NoteRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc.text")
+            Image(systemName: "doc.text.fill")
                 .font(.system(size: 11))
                 .foregroundStyle(.orange)
-                .opacity(0.8)
+                .opacity(0.85)
             Text(file.title)
                 .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(PadStyle.primary)
                 .lineLimit(1)
             Spacer(minLength: 4)
             if hovering {
                 Image(systemName: "pencil")
-                    .font(.system(size: 10))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 8)
         .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(hovering ? PadStyle.primary.opacity(0.06) : Color.clear)
+        )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onEdit() }
-        .onHover { hovering = $0 }
+        .onHover { hovering in
+            withAnimation(PadStyle.hoverTransition) { self.hovering = hovering }
+        }
+        .help(previewText)
         .contextMenu {
             Button("编辑…") { onEdit() }
             moveMenu
@@ -668,7 +744,7 @@ struct NoteRow: View {
     private var moveMenu: some View {
         Menu("移动到分组") {
             Button("未分组") { onMove(nil) }
-            let groups = LibraryStore.shared.noteGroups.filter { $0 != file.group }
+            let groups = availableGroups.filter { $0 != file.group }
             ForEach(groups, id: \.self) { group in
                 Button(group) { onMove(group) }
             }

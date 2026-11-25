@@ -20,10 +20,44 @@ final class TerminalController: ObservableObject {
     /// 当前终端视图（强持有：切换标签页时视图离开视图层级，但 shell 与输出解析持续存活）
     private(set) var terminalView: LocalProcessTerminalView?
 
+    /// 启动时使用的初始工作目录（复制会话/分屏时继承原会话工作目录，默认 nil 使用家目录）
+    var initialWorkingDirectory: String?
+
+    /// 终端视图获得焦点或被点击时的回调（用于分屏模式下自动切换当前激活窗格）
+    var onActivated: (() -> Void)?
+
+    /// 最近一次已应用的字体与主题快照（避免 SwiftUI 重绘时重复注入 OSC 序列和重置字体）
+    private var appliedAppearanceKey: String?
+
     /// 用户默认登录 shell（$SHELL），回退 /bin/zsh
     static let defaultShell: String = {
         ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
     }()
+
+    init(initialWorkingDirectory: String? = nil) {
+        self.initialWorkingDirectory = initialWorkingDirectory
+        if let dir = initialWorkingDirectory {
+            self.currentDirectory = dir
+        }
+    }
+
+    /// 解析当前有效工作目录（供复制会话或分屏继承，若无效或不存在则回退家目录）
+    var resolvedWorkingDirectory: String {
+        let candidate = currentDirectory.flatMap { Self.cleanReportedPath($0) }
+            ?? Self.pathFromWindowTitle(shellTitle).map { raw in
+                if raw == "~" { return NSHomeDirectory() }
+                if raw.hasPrefix("~/") { return NSHomeDirectory() + raw.dropFirst(1) }
+                return raw
+            }
+            ?? initialWorkingDirectory
+        if let dir = candidate {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue {
+                return dir
+            }
+        }
+        return NSHomeDirectory()
+    }
 
     // MARK: - 外观应用
 
@@ -31,8 +65,13 @@ final class TerminalController: ObservableObject {
     /// - 重要：SwiftTerm 在视图布局/渲染循环启动后可能把引擎默认色打回出厂值，
     ///   `installColors` 写入的调色板对实时渲染路径不总生效；
     ///   OSC 4/10/11 走解析器状态通道（与 shell 输出同一路径），是可靠的应用方式。
-    func applyAppearance(to view: LocalProcessTerminalView) {
+    func applyAppearance(to view: LocalProcessTerminalView, force: Bool = false) {
         let settings = ShellPadSettings.shared
+        let key = "\(settings.terminalFontFamily)|\(settings.terminalFontSize)|\(settings.terminalTheme)"
+        if !force, appliedAppearanceKey == key {
+            return
+        }
+        appliedAppearanceKey = key
         let size = CGFloat(settings.terminalFontSize)
         if !settings.terminalFontFamily.isEmpty,
            let namedFont = NSFont(name: settings.terminalFontFamily, size: size) {
@@ -86,31 +125,34 @@ final class TerminalController: ObservableObject {
     func attach(_ view: LocalProcessTerminalView) {
         terminalView = view
         startShell(in: view)
-        applyAppearance(to: view)
+        applyAppearance(to: view, force: true)
     }
 
     private func startShell(in view: LocalProcessTerminalView) {
         shellExited = false
+        let startDir = resolvedWorkingDirectory
         // 环境沿用 SwiftTerm 默认（TERM=xterm-256color、COLORTERM、LANG、USER/HOME 白名单），
         // 额外注入 CLICOLOR=1：与 Terminal.app 行为对齐，裸 zsh 机器上 ls 才会输出目录颜色；
-        // 启动目录固定为家目录（App 进程 CWD 会随启动方式变化，Finder 启动时是 /）
+        // 启动目录优先使用会话指定目录，否则回退家目录（App 进程 CWD 会随启动方式变化，Finder 启动时是 /）
         view.startProcess(
             executable: Self.defaultShell,
             args: ["-l"],
             environment: Terminal.getEnvironmentVariables(termName: "xterm-256color") + ["CLICOLOR=1"],
             execName: nil,
-            currentDirectory: NSHomeDirectory()
+            currentDirectory: startDir
         )
     }
 
     /// 重开 shell：终止旧进程并重建终端视图
     func restartShell() {
+        initialWorkingDirectory = resolvedWorkingDirectory
         shutdownSession()
         sessionID = UUID()
     }
 
-    /// 关闭会话（关闭标签页时调用）：终止 shell 并释放视图
+    /// 关闭会话（关闭标签页或分屏窗格时调用）：终止 shell 并释放视图
     func shutdownSession() {
+        appliedAppearanceKey = nil
         terminalView?.terminate()
         terminalView = nil
     }

@@ -55,4 +55,83 @@ final class TerminalTabStoreTests: XCTestCase {
         tab.controller.shutdownSession()
         XCTAssertNil(tab.controller.terminalView)
     }
+
+    func testDuplicateTabInsertsAdjacentAndInheritsWorkingDirectory() {
+        let store = TerminalTabStore()
+        let first = store.activeTab!
+        let tmpDir = NSTemporaryDirectory()
+        first.primaryController.currentDirectory = tmpDir
+        _ = store.newTab()
+
+        let duplicated = store.duplicate(first)
+        XCTAssertEqual(store.tabs.count, 3)
+        XCTAssertEqual(store.tabs[1].id, duplicated.id, "复制的会话应紧挨在源标签右侧")
+        XCTAssertEqual(store.activeTabID, duplicated.id, "复制后应激活新标签")
+        XCTAssertEqual(duplicated.controller.initialWorkingDirectory, first.controller.resolvedWorkingDirectory)
+    }
+
+    func testSplitTabCreatesSecondaryPaneAndFocusesIt() {
+        let store = TerminalTabStore()
+        let tab = store.activeTab!
+        XCTAssertFalse(tab.isSplit)
+        XCTAssertTrue(tab.isPrimaryFocused)
+
+        store.split(tab, direction: .right)
+        XCTAssertTrue(tab.isSplit)
+        XCTAssertEqual(tab.splitDirection, .right)
+        XCTAssertNotNil(tab.secondaryController)
+        XCTAssertFalse(tab.isPrimaryFocused, "拆分后默认聚焦新拆出的子窗格")
+        XCTAssertTrue(tab.controller === tab.secondaryController, "tab.controller 应指向当前激活的拆分子窗格")
+
+        // 切换拆分方向复用副窗格
+        let secondary = tab.secondaryController
+        store.split(tab, direction: .bottom)
+        XCTAssertEqual(tab.splitDirection, .bottom)
+        XCTAssertTrue(tab.secondaryController === secondary)
+
+        // 关闭主窗格时副窗格晋升为主窗格
+        tab.closeSplitPane(isPrimary: true)
+        XCTAssertFalse(tab.isSplit)
+        XCTAssertTrue(tab.primaryController === secondary)
+        XCTAssertTrue(tab.isPrimaryFocused)
+    }
+
+    func testCloseOthersKeepsOnlyTargetTab() {
+        let store = TerminalTabStore()
+        let first = store.activeTab!
+        let second = store.newTab()
+        let third = store.newTab()
+        XCTAssertEqual(store.tabs.count, 3)
+
+        store.closeOthers(keeping: second)
+        XCTAssertEqual(store.tabs.count, 1)
+        XCTAssertEqual(store.tabs.first?.id, second.id)
+        XCTAssertEqual(store.activeTabID, second.id)
+        _ = (first, third)
+    }
+
+    func testHandleCloseCommandClosesTabsOrRequestsQuitOnLastTab() {
+        let store = TerminalTabStore()
+        let first = store.activeTab!
+        let second = store.newTab()
+
+        // 1. 若当前标签有拆分子窗格且焦点在副窗格，⌘W 优先关闭副窗格
+        store.split(second, direction: .left)
+        XCTAssertTrue(second.isSplit)
+        store.handleCloseCommand()
+        XCTAssertFalse(second.isSplit, "⌘W 应先关闭激活的拆分子窗格")
+        XCTAssertEqual(store.tabs.count, 2, "标签本身不应被关闭")
+        XCTAssertFalse(store.showQuitConfirmation)
+
+        // 2. 多标签时 ⌘W 关闭当前标签
+        store.handleCloseCommand()
+        XCTAssertEqual(store.tabs.count, 1)
+        XCTAssertEqual(store.activeTabID, first.id)
+        XCTAssertFalse(store.showQuitConfirmation)
+
+        // 3. 仅剩最后一个单窗格标签时 ⌘W 触发退出确认弹窗，不销毁该标签
+        store.handleCloseCommand()
+        XCTAssertEqual(store.tabs.count, 1)
+        XCTAssertTrue(store.showQuitConfirmation)
+    }
 }

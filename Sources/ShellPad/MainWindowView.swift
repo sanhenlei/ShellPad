@@ -4,12 +4,16 @@ import SwiftUI
 
 /// 主窗口：左侧资料库面板（固定宽度，可拖拽调整）+ 右侧工作区（终端标签 + 可停靠文件面板）
 struct MainWindowView: View {
-    @StateObject private var tabStore = TerminalTabStore()
+    @ObservedObject var tabStore: TerminalTabStore
     @StateObject private var library = LibraryStore.shared
     @ObservedObject private var settings = ShellPadSettings.shared
     @State private var showInspector = false
 
     private let commandRunner = LocalCommandRunner()
+
+    init(tabStore: TerminalTabStore) {
+        self.tabStore = tabStore
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -25,6 +29,19 @@ struct MainWindowView: View {
         }
         .sheet(isPresented: $showInspector) {
             ProcessInspectorView(runner: commandRunner, isPresented: $showInspector)
+        }
+        .alert("退出 ShellPad？", isPresented: $tabStore.showQuitConfirmation) {
+            Button("退出程序", role: .destructive) {
+                for tab in tabStore.tabs {
+                    tab.shutdownAllSessions()
+                }
+                NSApp.terminate(nil)
+            }
+            Button("取消", role: .cancel) {
+                tabStore.showQuitConfirmation = false
+            }
+        } message: {
+            Text("当前仅剩最后一个终端页签，是否要退出程序？")
         }
     }
 
@@ -66,7 +83,7 @@ struct MainWindowView: View {
 
     private var filePanel: some View {
         FilePanelView { path in
-            // 当前激活终端页签执行 cd（Ctrl+U 清行由 insertCommand 处理）
+            // 当前激活终端页签（或当前激活分屏窗格）执行 cd（Ctrl+U 清行由 insertCommand 处理）
             guard let controller = tabStore.activeTab?.controller else { return }
             let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
             controller.insertCommand("cd \(quoted)", executeNow: true)
@@ -74,30 +91,43 @@ struct MainWindowView: View {
     }
 }
 
-/// 侧栏与工作区之间的拖拽调宽手柄（悬停显示左右箭头光标）
+/// 侧栏与工作区之间的拖拽调宽手柄（悬停显示左右箭头光标与高亮分割线）
 struct SidebarResizeHandle: View {
     @Binding var width: Double
+    @State private var dragStartWidth: Double?
+    @State private var hovering = false
 
     var body: some View {
         Rectangle()
             .fill(Color.clear)
             .frame(width: 6)
             .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering {
+            .onHover { isHovering in
+                hovering = isHovering
+                if isHovering {
                     NSCursor.resizeLeftRight.push()
                 } else {
                     NSCursor.pop()
                 }
             }
             .gesture(
-                DragGesture(minimumDistance: 1)
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
-                        width = width + value.translation.width
+                        if dragStartWidth == nil {
+                            dragStartWidth = width
+                        }
+                        if let start = dragStartWidth {
+                            width = start + value.translation.width
+                        }
+                    }
+                    .onEnded { _ in
+                        dragStartWidth = nil
                     }
             )
             .overlay(alignment: .leading) {
-                Divider()
+                Rectangle()
+                    .fill(hovering || dragStartWidth != nil ? PadStyle.accent.opacity(0.6) : PadStyle.border)
+                    .frame(width: hovering || dragStartWidth != nil ? 1.5 : 1)
             }
     }
 }

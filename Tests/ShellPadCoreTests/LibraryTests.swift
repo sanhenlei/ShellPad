@@ -69,8 +69,10 @@ final class LibraryStoreTests: XCTestCase {
     func testReadWriteRoundtrip() throws {
         let file = try store.createFile(kind: .note, title: "新笔记", content: "# 标题\n正文")
         XCTAssertEqual(try store.read(file), "# 标题\n正文")
+        XCTAssertEqual(store.previewText(for: file), "# 标题", "首行预览应命中缓存")
         try store.write(file, content: "# 改过")
         XCTAssertEqual(try store.read(file), "# 改过")
+        XCTAssertEqual(store.previewText(for: file), "# 改过", "写入后应同步刷新首行预览缓存")
     }
 
     func testRenameMovesFileOnDisk() throws {

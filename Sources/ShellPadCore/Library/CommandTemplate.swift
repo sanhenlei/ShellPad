@@ -2,6 +2,16 @@ import Foundation
 
 /// `{{var}}` 命令模板插值（与 ApexTerm Snippet 同语义）
 public enum CommandTemplate {
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    private static let variableRegex: NSRegularExpression? = {
+        try? NSRegularExpression(pattern: "\\{\\{([a-zA-Z0-9_-]+)\\}\\}", options: [])
+    }()
+
     /// Interpolates `{{var}}` placeholders in an arbitrary command string.
     /// `{{date}}` is always resolved to today's local date (yyyy-MM-dd).
     public static func resolved(command: String, context: [String: String]) -> String {
@@ -13,16 +23,14 @@ public enum CommandTemplate {
             }
         }
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        result = result.replacingOccurrences(of: "{{date}}", with: formatter.string(from: Date()))
+        result = result.replacingOccurrences(of: "{{date}}", with: dateFormatter.string(from: Date()))
         return result
     }
 
     /// Extracts `{{var}}` placeholder names from an arbitrary command string,
     /// excluding `{{date}}`, preserving first-seen order without duplicates.
     public static func extractVariables(in command: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: "\\{\\{([a-zA-Z0-9_-]+)\\}\\}", options: []) else {
+        guard let regex = variableRegex else {
             return []
         }
         let nsString = command as NSString

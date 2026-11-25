@@ -8,9 +8,21 @@ enum NoteCodeTokenKind: Equatable {
 }
 
 enum NoteCodeTokenizer {
-    /// 分词：按 注释 > 字符串 > 数字 > 关键字 顺序单趟正则扫描，先匹配先得
-    static func tokens(in code: String, language: String?) -> [(text: String, kind: NoteCodeTokenKind)] {
-        let lang = (language ?? "").lowercased()
+    private struct CompiledRule {
+        let regex: NSRegularExpression
+        let kinds: [NoteCodeTokenKind]
+    }
+
+    private static var ruleCache: [String: CompiledRule] = [:]
+    private static let cacheLock = NSLock()
+
+    private static func compiledRule(for lang: String) -> CompiledRule? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let cached = ruleCache[lang] {
+            return cached
+        }
+
         // # 注释系（shell/python/yaml…）与 // 注释系（C 家族）分开，避免误伤 swift 的 #if
         let shellLike = ["bash", "sh", "shell", "zsh", "console", "py", "python", "ruby", "perl", "yaml", "toml", "ini", "conf", "r"]
         let cLike = ["swift", "c", "cpp", "objc", "java", "js", "javascript", "ts", "typescript", "go", "rust", "kotlin", "scala", "dart", "php"]
@@ -64,16 +76,25 @@ enum NoteCodeTokenizer {
         parts.append("(\(keywordPattern))")
         kinds.append(.keyword)
         let pattern = parts.joined(separator: "|")
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [(code, .plain)] }
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let compiled = CompiledRule(regex: regex, kinds: kinds)
+        ruleCache[lang] = compiled
+        return compiled
+    }
+
+    /// 分词：按 注释 > 字符串 > 数字 > 关键字 顺序单趟正则扫描，先匹配先得
+    static func tokens(in code: String, language: String?) -> [(text: String, kind: NoteCodeTokenKind)] {
+        let lang = (language ?? "").lowercased()
+        guard let rule = compiledRule(for: lang) else { return [(code, .plain)] }
 
         let ns = code as NSString
         var result: [(text: String, kind: NoteCodeTokenKind)] = []
         var cursor = 0
-        for match in regex.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
+        for match in rule.regex.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
             if match.range.location > cursor {
                 result.append((ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), .plain))
             }
-            let kind = kinds.enumerated().first { match.range(at: $0.offset + 1).location != NSNotFound }?.element ?? .plain
+            let kind = rule.kinds.enumerated().first { match.range(at: $0.offset + 1).location != NSNotFound }?.element ?? .plain
             result.append((ns.substring(with: match.range), kind))
             cursor = match.range.location + match.range.length
         }
@@ -86,13 +107,17 @@ enum NoteCodeTokenizer {
 
 /// MarkdownUI 高亮器适配：token 着色为 Text
 struct NoteCodeHighlighter: CodeSyntaxHighlighter {
-    /// 同一代码块的着色结果缓存：sheet 呈现动画每帧重渲染，避免每帧重跑分词与拼接
+    /// 同一代码块的着色结果缓存：避免重绘时重跑分词与拼接
     private final class TextBox: NSObject {
         let text: Text
         init(_ text: Text) { self.text = text }
     }
 
-    private static let cache = NSCache<NSString, TextBox>()
+    private static let cache: NSCache<NSString, TextBox> = {
+        let c = NSCache<NSString, TextBox>()
+        c.countLimit = 256
+        return c
+    }()
 
     func highlightCode(_ code: String, language: String?) -> Text {
         let key = "\(language ?? "")\n\(code)" as NSString
@@ -119,7 +144,11 @@ private struct NoteCodeBlock: View {
     let configuration: CodeBlockConfiguration
     @State private var copied = false
 
-    private static let heightCache = NSCache<NSString, NSNumber>()
+    private static let heightCache: NSCache<NSString, NSNumber> = {
+        let c = NSCache<NSString, NSNumber>()
+        c.countLimit = 256
+        return c
+    }()
 
     /// 预估渲染高度：保守窄宽+行距补偿，只会偏大（偏大只会更早进滚动分支，安全）
     private static func estimatedHeight(of code: String) -> CGFloat {

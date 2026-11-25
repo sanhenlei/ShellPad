@@ -1,7 +1,7 @@
 import ShellPadCore
 import SwiftUI
 
-/// 终端区域：单行工具栏（标签页 + 文件面板/监视中心/重开）+ 激活标签的终端视图
+/// 终端区域：单行工具栏（标签页 + 文件面板/监视中心/重开）+ 激活标签的终端视图（支持单窗格与四向分屏）
 struct TerminalAreaView: View {
     @ObservedObject var store: TerminalTabStore
     let onOpenInspector: () -> Void
@@ -19,12 +19,13 @@ struct TerminalAreaView: View {
         VStack(spacing: 0) {
             tabBar
             if let tab = store.activeTab {
-                TerminalHostView(tab: tab)
-                    .id(tab.controller.sessionID)
+                TerminalTabContentView(tab: tab)
+                    .id(tab.id)
             } else {
                 Spacer()
             }
         }
+        .background(PadStyle.surface)
     }
 
     // MARK: - 工具栏（标签页 + 功能按钮）
@@ -41,6 +42,8 @@ struct TerminalAreaView: View {
             Divider()
                 .frame(height: 16)
 
+            splitToolbarMenu
+
             filePanelMenu
 
             PadIconButton(icon: "list.bullet.rectangle.portrait", label: "进程与服务监视中心 (⌘I)", size: 24, iconSize: 11) {
@@ -48,15 +51,15 @@ struct TerminalAreaView: View {
             }
             .keyboardShortcut("i", modifiers: .command)
 
-            PadIconButton(icon: "arrow.triangle.2.circlepath", label: "重开当前 Shell", size: 24, iconSize: 11) {
+            PadIconButton(icon: "arrow.triangle.2.circlepath", label: "重开当前激活终端 Shell", size: 24, iconSize: 11) {
                 store.activeTab?.controller.restartShell()
             }
 
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(PadStyle.subtleSurface.opacity(0.5))
+        .padding(.vertical, 6)
+        .background(PadStyle.elevatedSurface)
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -67,21 +70,37 @@ struct TerminalAreaView: View {
             GeometryReader { geo in
                 HStack(spacing: 4) {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             ForEach(store.tabs) { tab in
                                 TerminalTabButton(
-                                    controller: tab.controller,
-                                    isActive: tab.id == store.activeTabID
-                                ) {
-                                    store.select(tab.id)
-                                } onClose: {
-                                    store.close(tab)
-                                }
+                                    tab: tab,
+                                    isActive: tab.id == store.activeTabID,
+                                    canCloseOthers: store.tabs.count > 1,
+                                    onSelect: {
+                                        store.select(tab.id)
+                                    },
+                                    onDuplicate: {
+                                        store.duplicate(tab)
+                                    },
+                                    onSplit: { direction in
+                                        store.split(tab, direction: direction)
+                                    },
+                                    onClose: {
+                                        if store.tabs.count == 1 {
+                                            store.handleCloseCommand()
+                                        } else {
+                                            store.close(tab)
+                                        }
+                                    },
+                                    onCloseOthers: {
+                                        store.closeOthers(keeping: tab)
+                                    }
+                                )
                                 .id(tab.id)
                                 .background(TabFrameReporter(id: tab.id))
                             }
                         }
-                        .padding(.leading, 8)
+                        .padding(.leading, 4)
                         .padding(.trailing, 4)
                     }
                     .coordinateSpace(name: "tabbar")
@@ -117,7 +136,7 @@ struct TerminalAreaView: View {
                 }
             }
         }
-        .frame(height: 24)
+        .frame(height: 26)
     }
 
     private var overflowLeft: Bool {
@@ -162,6 +181,45 @@ struct TerminalAreaView: View {
         }
     }
 
+    private var splitToolbarMenu: some View {
+        Menu {
+            ForEach(TerminalSplitDirection.allCases) { direction in
+                Button {
+                    if let tab = store.activeTab {
+                        store.split(tab, direction: direction)
+                    }
+                } label: {
+                    Label("向\(direction.rawValue)拆分", systemImage: direction.iconName)
+                }
+            }
+            if let tab = store.activeTab, tab.isSplit {
+                Divider()
+                Button(role: .destructive) {
+                    tab.closeSecondaryPane()
+                } label: {
+                    Label("取消拆分（关闭副窗格）", systemImage: "rectangle")
+                }
+            }
+        } label: {
+            Image(systemName: (store.activeTab?.isSplit == true) ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                .font(.system(size: 11))
+                .foregroundStyle((store.activeTab?.isSplit == true) ? PadStyle.accent : PadStyle.secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill((store.activeTab?.isSplit == true) ? PadStyle.accent.opacity(0.14) : PadStyle.subtleSurface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke((store.activeTab?.isSplit == true) ? PadStyle.accent.opacity(0.45) : PadStyle.border.opacity(0.45), lineWidth: 0.75)
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("拆分当前终端窗口")
+    }
+
     private var filePanelMenu: some View {
         Menu {
             Button {
@@ -188,16 +246,127 @@ struct TerminalAreaView: View {
                 }
             }
         } label: {
-            Image(systemName: "folder")
+            Image(systemName: settings.filePanelVisible ? "folder.fill" : "folder")
                 .font(.system(size: 11))
+                .foregroundStyle(settings.filePanelVisible ? PadStyle.accent : PadStyle.secondary)
                 .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: 6).fill(PadStyle.subtleSurface))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(PadStyle.border.opacity(0.5)))
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(settings.filePanelVisible ? PadStyle.accent.opacity(0.14) : PadStyle.subtleSurface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(settings.filePanelVisible ? PadStyle.accent.opacity(0.45) : PadStyle.border.opacity(0.45), lineWidth: 0.75)
+                )
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("文件面板")
+        .help("文件面板 (⌘\\)")
+    }
+}
+
+// MARK: - 标签页内容视图（支持单窗格与四向分屏）
+
+private struct TerminalTabContentView: View {
+    @ObservedObject var tab: TerminalTab
+
+    var body: some View {
+        if let direction = tab.splitDirection, let secondary = tab.secondaryController {
+            if direction.isHorizontal {
+                HSplitView {
+                    if direction.placesSecondaryFirst {
+                        paneView(controller: secondary, isFocused: !tab.isPrimaryFocused, isPrimary: false)
+                        paneView(controller: tab.primaryController, isFocused: tab.isPrimaryFocused, isPrimary: true)
+                    } else {
+                        paneView(controller: tab.primaryController, isFocused: tab.isPrimaryFocused, isPrimary: true)
+                        paneView(controller: secondary, isFocused: !tab.isPrimaryFocused, isPrimary: false)
+                    }
+                }
+            } else {
+                VSplitView {
+                    if direction.placesSecondaryFirst {
+                        paneView(controller: secondary, isFocused: !tab.isPrimaryFocused, isPrimary: false)
+                        paneView(controller: tab.primaryController, isFocused: tab.isPrimaryFocused, isPrimary: true)
+                    } else {
+                        paneView(controller: tab.primaryController, isFocused: tab.isPrimaryFocused, isPrimary: true)
+                        paneView(controller: secondary, isFocused: !tab.isPrimaryFocused, isPrimary: false)
+                    }
+                }
+            }
+        } else {
+            TerminalHostView(controller: tab.primaryController)
+                .id(tab.primaryController.sessionID)
+        }
+    }
+
+    private func paneView(controller: TerminalController, isFocused: Bool, isPrimary: Bool) -> some View {
+        VStack(spacing: 0) {
+            SplitPaneHeaderBar(
+                controller: controller,
+                isFocused: isFocused,
+                onActivate: {
+                    tab.isPrimaryFocused = isPrimary
+                },
+                onClosePane: {
+                    tab.closeSplitPane(isPrimary: isPrimary)
+                }
+            )
+            TerminalHostView(controller: controller)
+                .id(controller.sessionID)
+        }
+        .frame(minWidth: 160, minHeight: 100)
+        .overlay {
+            RoundedRectangle(cornerRadius: 0)
+                .stroke(isFocused ? PadStyle.accent.opacity(0.55) : Color.clear, lineWidth: 1.5)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 分屏模式下的轻量窗格标题栏（指示当前焦点窗格、路径并提供单窗格关闭按钮）
+private struct SplitPaneHeaderBar: View {
+    @ObservedObject var controller: TerminalController
+    let isFocused: Bool
+    let onActivate: () -> Void
+    let onClosePane: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(isFocused ? PadStyle.accent : PadStyle.secondary.opacity(0.4))
+                .frame(width: 6, height: 6)
+            Text(controller.tabTitle)
+                .font(.system(size: 10.5, weight: isFocused ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(isFocused ? PadStyle.primary : PadStyle.secondary)
+                .lineLimit(1)
+            if isFocused {
+                Text("当前焦点")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(PadStyle.accent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(PadStyle.accent.opacity(0.12), in: Capsule())
+            }
+            Spacer()
+            Button {
+                onClosePane()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(PadStyle.secondary)
+                    .frame(width: 18, height: 18)
+                    .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("关闭此分屏窗格")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(isFocused ? PadStyle.accent.opacity(0.06) : PadStyle.subtleSurface.opacity(0.6))
+        .overlay(alignment: .bottom) { Divider() }
+        .contentShape(Rectangle())
+        .onTapGesture { onActivate() }
     }
 }
 
@@ -227,23 +396,55 @@ private struct TabFrameReporter: View {
 // MARK: - 标签按钮
 
 private struct TerminalTabButton: View {
-    @ObservedObject var controller: TerminalController
+    @ObservedObject var tab: TerminalTab
+    @ObservedObject private var activeController: TerminalController
     let isActive: Bool
+    let canCloseOthers: Bool
     let onSelect: () -> Void
+    let onDuplicate: () -> Void
+    let onSplit: (TerminalSplitDirection) -> Void
     let onClose: () -> Void
+    let onCloseOthers: () -> Void
 
     @State private var hovering = false
 
+    init(
+        tab: TerminalTab,
+        isActive: Bool,
+        canCloseOthers: Bool,
+        onSelect: @escaping () -> Void,
+        onDuplicate: @escaping () -> Void,
+        onSplit: @escaping (TerminalSplitDirection) -> Void,
+        onClose: @escaping () -> Void,
+        onCloseOthers: @escaping () -> Void
+    ) {
+        self.tab = tab
+        self.activeController = tab.controller
+        self.isActive = isActive
+        self.canCloseOthers = canCloseOthers
+        self.onSelect = onSelect
+        self.onDuplicate = onDuplicate
+        self.onSplit = onSplit
+        self.onClose = onClose
+        self.onCloseOthers = onCloseOthers
+    }
+
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Circle()
-                .fill(controller.shellExited ? Color.red : Color.green)
+                .fill(activeController.shellExited ? PadStyle.error : PadStyle.success)
                 .frame(width: 6, height: 6)
-            Text(controller.tabTitle)
-                .font(.system(size: 11, weight: isActive ? .semibold : .regular))
+            if tab.isSplit {
+                Image(systemName: "rectangle.split.2x1.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(isActive ? PadStyle.accent : PadStyle.secondary)
+            }
+            Text(activeController.tabTitle)
+                .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? PadStyle.primary : PadStyle.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: 180)
+                .frame(maxWidth: 185)
             if hovering || isActive {
                 Button {
                     onClose()
@@ -251,26 +452,74 @@ private struct TerminalTabButton: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(PadStyle.secondary)
+                        .frame(width: 14, height: 14)
+                        .background(PadStyle.primary.opacity(hovering ? 0.08 : 0.0), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("关闭标签页")
+                .help("关闭标签页 (⌘W)")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4.5)
         .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(isActive ? PadStyle.primary.opacity(0.10) : (hovering ? PadStyle.primary.opacity(0.05) : Color.clear))
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(
+                    isActive
+                        ? PadStyle.accent.opacity(0.14)
+                        : (hovering ? PadStyle.primary.opacity(0.06) : PadStyle.subtleSurface.opacity(0.6))
+                )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(isActive ? PadStyle.accent.opacity(0.45) : PadStyle.border.opacity(0.4), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(
+                    isActive ? PadStyle.accent.opacity(0.55) : PadStyle.border.opacity(hovering ? 0.6 : 0.35),
+                    lineWidth: isActive ? 1.0 : 0.75
+                )
         )
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
-        .onHover { hovering = $0 }
+        .onHover { hovering in
+            withAnimation(PadStyle.hoverTransition) { self.hovering = hovering }
+        }
         .contextMenu {
-            Button("关闭标签页", role: .destructive) { onClose() }
+            Button {
+                onDuplicate()
+            } label: {
+                Label("复制会话", systemImage: "plus.square.on.square")
+            }
+
+            Menu("拆分窗口") {
+                ForEach(TerminalSplitDirection.allCases) { direction in
+                    Button {
+                        onSplit(direction)
+                    } label: {
+                        Label("向\(direction.rawValue)拆分", systemImage: direction.iconName)
+                    }
+                }
+                if tab.isSplit {
+                    Divider()
+                    Button(role: .destructive) {
+                        tab.closeSecondaryPane()
+                    } label: {
+                        Label("取消拆分", systemImage: "rectangle")
+                    }
+                }
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                onClose()
+            } label: {
+                Label("关闭当前页签", systemImage: "xmark")
+            }
+
+            Button(role: .destructive) {
+                onCloseOthers()
+            } label: {
+                Label("关闭其他页签", systemImage: "xmark.square")
+            }
+            .disabled(!canCloseOthers)
         }
     }
 }

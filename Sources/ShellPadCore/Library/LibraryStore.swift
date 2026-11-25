@@ -71,6 +71,8 @@ public final class LibraryStore: ObservableObject {
     private let fileManager = FileManager.default
     private var watchers: [DispatchSourceFileSystemObject] = []
     private var watcherCancellable: AnyCancellable?
+    /// 命令/笔记首行预览缓存（避免 UI 行渲染时频繁同步读盘）
+    private var previewCache: [URL: String] = [:]
 
     /// App singleton init: restores the previously configured workdir, if any.
     public init() {
@@ -104,7 +106,6 @@ public final class LibraryStore: ObservableObject {
             ShellPadSettings.shared.libraryWorkdirPath = standardized.path
         }
         rescan()
-        startWatching()
     }
 
     /// Detaches from the current workdir without touching any files.
@@ -114,6 +115,7 @@ public final class LibraryStore: ObservableObject {
         notes = []
         commandGroups = []
         noteGroups = []
+        previewCache = [:]
         stopWatching()
         ShellPadSettings.shared.libraryWorkdirPath = ""
     }
@@ -127,6 +129,41 @@ public final class LibraryStore: ObservableObject {
         notes = Self.scanFiles(kind: .note, in: workdir)
         commandGroups = Self.scanGroups(in: Self.rootDirectory(kind: .command, workdir: workdir))
         noteGroups = Self.scanGroups(in: Self.rootDirectory(kind: .note, workdir: workdir))
+        rebuildPreviewCache()
+        startWatching()
+    }
+
+    /// 获取文件的单行预览摘要（命中内存缓存，未命中则懒加载缓存）
+    public func previewText(for file: LibraryFile) -> String {
+        if let cached = previewCache[file.url] {
+            return cached
+        }
+        let computed = Self.extractPreview(for: file)
+        previewCache[file.url] = computed
+        return computed
+    }
+
+    private func rebuildPreviewCache() {
+        var next: [URL: String] = [:]
+        next.reserveCapacity(commands.count + notes.count)
+        for file in commands {
+            next[file.url] = Self.extractPreview(for: file)
+        }
+        for file in notes {
+            next[file.url] = Self.extractPreview(for: file)
+        }
+        previewCache = next
+    }
+
+    nonisolated private static func extractPreview(for file: LibraryFile) -> String {
+        guard let raw = try? String(contentsOf: file.url, encoding: .utf8) else {
+            return file.title
+        }
+        let first = raw
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+        return first ?? file.title
     }
 
     nonisolated static func rootDirectory(kind: LibraryFileKind, workdir: URL) -> URL {
@@ -212,6 +249,7 @@ public final class LibraryStore: ObservableObject {
             throw LibraryStoreError.fileNotFound(file.url)
         }
         try Data(content.utf8).write(to: file.url, options: .atomic)
+        previewCache[file.url] = Self.extractPreview(for: file)
     }
 
     /// Renames the file so its filename-title stays in sync. Returns the updated entry.
@@ -357,19 +395,28 @@ public final class LibraryStore: ObservableObject {
     // MARK: - Watching
 
     private func startWatching() {
-        stopWatching()
+        watchers.forEach { $0.cancel() }
+        watchers.removeAll()
         guard let workdir = workdirURL else { return }
-        for kind in [LibraryFileKind.command, .note] {
-            let directory = Self.rootDirectory(kind: kind, workdir: workdir)
-            if let watcher = LibraryWorkdirWatcher.watch(directory: directory) {
+        for (kind, groups) in [(LibraryFileKind.command, commandGroups), (.note, noteGroups)] {
+            let root = Self.rootDirectory(kind: kind, workdir: workdir)
+            if let watcher = LibraryWorkdirWatcher.watch(directory: root) {
                 watchers.append(watcher)
             }
-        }
-        watcherCancellable = NotificationCenter.default.publisher(for: LibraryWorkdirWatcher.didChangeNotification)
-            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.rescan() }
+            for group in groups {
+                let subDir = root.appendingPathComponent(group, isDirectory: true)
+                if let watcher = LibraryWorkdirWatcher.watch(directory: subDir) {
+                    watchers.append(watcher)
+                }
             }
+        }
+        if watcherCancellable == nil {
+            watcherCancellable = NotificationCenter.default.publisher(for: LibraryWorkdirWatcher.didChangeNotification)
+                .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
+                .sink { [weak self] _ in
+                    Task { @MainActor in self?.rescan() }
+                }
+        }
     }
 
     private func stopWatching() {
