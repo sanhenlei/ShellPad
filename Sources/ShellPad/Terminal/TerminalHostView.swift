@@ -3,7 +3,7 @@ import ShellPadCore
 import SwiftTerm
 import SwiftUI
 
-/// 支持鼠标点击/第一响应者激活通知的本地终端视图子类（用于分屏窗格焦点联动）
+/// 支持鼠标点击激活通知的本地终端视图子类（用于分屏窗格焦点联动；SwiftTerm 的 becomeFirstResponder 声明为 public 而非 open，故通过 mouseDown 与 rightMouseDown 捕获点击激活）
 final class FocusAwareTerminalView: LocalProcessTerminalView {
     var onActivate: (() -> Void)?
 
@@ -12,12 +12,9 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
         super.mouseDown(with: event)
     }
 
-    override func becomeFirstResponder() -> Bool {
-        let result = super.becomeFirstResponder()
-        if result {
-            onActivate?()
-        }
-        return result
+    override func rightMouseDown(with event: NSEvent) {
+        onActivate?()
+        super.rightMouseDown(with: event)
     }
 }
 

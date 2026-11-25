@@ -25,13 +25,15 @@ struct LibrarySidebarView: View {
     }
 
     enum EditorRoute: Identifiable, Equatable {
-        case command(LibraryFile?)
-        case note(LibraryFile?)
+        case command(LibraryFile?, initialGroup: String? = nil)
+        case note(LibraryFile?, initialGroup: String? = nil)
 
         var id: String {
             switch self {
-            case .command(let file): return "command:\(file?.url.path ?? "new")"
-            case .note(let file): return "note:\(file?.url.path ?? "new")"
+            case .command(let file, let group):
+                return "command:\(file?.url.path ?? "new"):\(group ?? "")"
+            case .note(let file, let group):
+                return "note:\(file?.url.path ?? "new"):\(group ?? "")"
             }
         }
     }
@@ -86,16 +88,16 @@ struct LibrarySidebarView: View {
             footerBar
         }
         .background(PadStyle.sidebarSurface)
-        .onChange(of: editorRoute) { route in
+        .onChange(of: editorRoute) { _, route in
             guard let route else { return }
             switch route {
-            case .command(let file):
-                EditorWindow.present(title: file == nil ? "新建命令" : "编辑命令", minSize: CGSize(width: 520, height: 360)) {
-                    CommandEditorSheet(store: store, file: file) { editorRoute = nil }
+            case .command(let file, let initialGroup):
+                EditorWindow.present(title: file == nil ? "新建命令" : "编辑命令", minSize: CGSize(width: 560, height: 380)) {
+                    CommandEditorSheet(store: store, file: file, initialGroup: initialGroup) { editorRoute = nil }
                 }
-            case .note(let file):
-                EditorWindow.present(title: file == nil ? "新建笔记" : "编辑笔记", minSize: CGSize(width: 720, height: 480)) {
-                    NoteEditorSheet(store: store, file: file) { editorRoute = nil }
+            case .note(let file, let initialGroup):
+                EditorWindow.present(title: file == nil ? "新建笔记" : "编辑笔记", minSize: CGSize(width: 780, height: 520)) {
+                    NoteEditorSheet(store: store, file: file, initialGroup: initialGroup) { editorRoute = nil }
                 }
             }
             editorRoute = nil
@@ -157,18 +159,23 @@ struct LibrarySidebarView: View {
     // MARK: - 头部
 
     private var headerBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Image(systemName: "books.vertical.fill")
-                .font(.system(size: 11.5))
+                .font(.system(size: 12))
                 .foregroundStyle(PadStyle.accent)
             Text("资料库")
                 .font(.system(size: 13, weight: .semibold))
             Text("\(activeFiles.count)")
-                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .monospacedDigit()
                 .foregroundStyle(PadStyle.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
                 .background(PadStyle.subtleSurface, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.6)
+                )
             Spacer()
             Menu {
                 Button("新建命令") { editorRoute = .command(nil) }
@@ -279,18 +286,27 @@ struct LibrarySidebarView: View {
 
     private var fileList: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 3) {
+            LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(groupedFiles(files: activeFiles, allGroups: activeGroups), id: \.name) { group in
                     let expanded = !collapsedGroups.contains(expandKey(group.name))
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         GroupHeaderRow(
                             name: group.name,
                             count: group.files.count,
                             expanded: expanded,
                             showActions: group.name != nil,
+                            accentColor: activeKind == .command ? PadStyle.accent : .orange,
+                            createItemTitle: activeKind == .command ? "新建命令…" : "新建笔记…",
                             onToggle: {
                                 withAnimation(PadStyle.springSnappy) {
                                     toggleExpanded(group.name)
+                                }
+                            },
+                            onCreateItem: {
+                                if activeKind == .command {
+                                    editorRoute = .command(nil, initialGroup: group.name)
+                                } else {
+                                    editorRoute = .note(nil, initialGroup: group.name)
                                 }
                             },
                             onRename: {
@@ -305,38 +321,47 @@ struct LibrarySidebarView: View {
                             }
                         )
                         if expanded {
-                            ForEach(group.files) { file in
-                                if activeKind == .command {
-                                    CommandRow(
-                                        file: file,
-                                        previewText: store.previewText(for: file),
-                                        availableGroups: store.commandGroups
-                                    ) { executeNow in
-                                        sendCommand(file, executeNow: executeNow)
-                                    } onEdit: {
-                                        editorRoute = .command(file)
-                                    } onMove: { target in
-                                        move(file, toGroup: target)
-                                    } onDelete: {
-                                        pendingDelete = file
-                                    }
-                                } else {
-                                    NoteRow(
-                                        file: file,
-                                        previewText: store.previewText(for: file),
-                                        availableGroups: store.noteGroups
-                                    ) {
-                                        editorRoute = .note(file)
-                                    } onMove: { target in
-                                        move(file, toGroup: target)
-                                    } onDelete: {
-                                        pendingDelete = file
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(group.files) { file in
+                                    if activeKind == .command {
+                                        CommandRow(
+                                            file: file,
+                                            previewText: store.previewText(for: file),
+                                            availableGroups: store.commandGroups
+                                        ) { executeNow in
+                                            sendCommand(file, executeNow: executeNow)
+                                        } onEdit: {
+                                            editorRoute = .command(file)
+                                        } onMove: { target in
+                                            move(file, toGroup: target)
+                                        } onDelete: {
+                                            pendingDelete = file
+                                        }
+                                    } else {
+                                        NoteRow(
+                                            file: file,
+                                            previewText: store.previewText(for: file),
+                                            availableGroups: store.noteGroups
+                                        ) {
+                                            editorRoute = .note(file)
+                                        } onMove: { target in
+                                            move(file, toGroup: target)
+                                        } onDelete: {
+                                            pendingDelete = file
+                                        }
                                     }
                                 }
                             }
+                            .padding(.leading, 14)
+                            .overlay(alignment: .leading) {
+                                Rectangle()
+                                    .fill(PadStyle.border.opacity(0.45))
+                                    .frame(width: 1)
+                                    .padding(.leading, 9)
+                                    .padding(.vertical, 3)
+                            }
                         }
                     }
-                    .padding(.bottom, 3)
                 }
 
                 if activeFiles.isEmpty {
@@ -353,7 +378,7 @@ struct LibrarySidebarView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
         }
     }
 
@@ -511,64 +536,87 @@ struct LibrarySidebarView: View {
 
 // MARK: - 行视图
 
-/// 分组头行：点击切换展开；悬停右侧出现 ⋯ 操作菜单（重命名/删除）
+/// 分组头行：树形折叠头（箭头 + 文件夹图标 + 分组名 + 节点数胶囊），悬停右侧出现 ⋯ 操作菜单
 private struct GroupHeaderRow: View {
     let name: String?
     let count: Int
     let expanded: Bool
     let showActions: Bool
+    let accentColor: Color
+    let createItemTitle: String
     let onToggle: () -> Void
+    let onCreateItem: () -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
 
     @State private var hovering = false
 
+    private var folderIcon: String {
+        if name == nil {
+            return expanded ? "tray.full.fill" : "tray.fill"
+        }
+        return expanded ? "folder.fill" : "folder"
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PadStyle.tertiary)
+                    .frame(width: 10)
                     .rotationEffect(.degrees(expanded ? 90 : 0))
-                Image(systemName: expanded ? "folder.fill" : "folder")
+                Image(systemName: folderIcon)
                     .font(.system(size: 11))
-                    .foregroundStyle(.tint.opacity(0.85))
+                    .foregroundStyle(name == nil ? PadStyle.secondary : accentColor.opacity(0.85))
                 Text(name ?? "未分组")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(PadStyle.primary.opacity(0.9))
+                    .foregroundStyle(PadStyle.primary.opacity(0.88))
                     .lineLimit(1)
-                Text("\(count)")
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(PadStyle.secondary.opacity(0.8))
-                Spacer(minLength: 2)
+                Spacer(minLength: 4)
             }
             .contentShape(Rectangle())
             .onTapGesture { onToggle() }
 
-            if hovering && showActions {
+            if hovering {
                 Menu {
-                    Button("重命名…") { onRename() }
-                    Button("删除分组…", role: .destructive) { onDelete() }
+                    Button(createItemTitle) { onCreateItem() }
+                    if showActions {
+                        Divider()
+                        Button("重命名…") { onRename() }
+                        Button("删除分组…", role: .destructive) { onDelete() }
+                    }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(PadStyle.secondary)
+                        .frame(width: 20, height: 18)
+                        .background(PadStyle.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("分组操作")
+            } else {
+                Text("\(count)")
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(PadStyle.secondary)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1)
+                    .background(PadStyle.subtleSurface, in: Capsule())
             }
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(.vertical, 4)
         .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(hovering ? PadStyle.primary.opacity(0.04) : Color.clear)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(hovering ? PadStyle.primary.opacity(0.05) : Color.clear)
         )
-        .onHover { hovering = $0 }
+        .onHover { hovering in
+            withAnimation(PadStyle.hoverTransition) { self.hovering = hovering }
+        }
     }
 }
 
@@ -630,11 +678,12 @@ struct CommandRow: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "terminal.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(.tint)
-                .opacity(0.85)
+        HStack(spacing: 7) {
+            Image(systemName: "terminal")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(PadStyle.accent)
+                .frame(width: 18, height: 18)
+                .background(PadStyle.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
             Text(file.title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(PadStyle.primary)
@@ -645,20 +694,24 @@ struct CommandRow: View {
                     onEdit()
                 } label: {
                     Image(systemName: "pencil")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(PadStyle.secondary)
                         .frame(width: 20, height: 20)
-                        .background(PadStyle.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .background(PadStyle.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                 }
                 .buttonStyle(.borderless)
                 .help("编辑命令")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4.5)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(hovering ? PadStyle.primary.opacity(0.06) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(hovering ? PadStyle.border.opacity(0.45) : Color.clear, lineWidth: 0.6)
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
@@ -691,7 +744,7 @@ struct CommandRow: View {
     }
 }
 
-/// 笔记行：保持双击打开编辑器，右侧悬停显示铅笔图标
+/// 笔记行：保持双击打开编辑器，右侧悬停显示编辑按钮
 struct NoteRow: View {
     let file: LibraryFile
     let previewText: String
@@ -703,28 +756,40 @@ struct NoteRow: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "doc.text.fill")
-                .font(.system(size: 11))
+        HStack(spacing: 7) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(.orange)
-                .opacity(0.85)
+                .frame(width: 18, height: 18)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
             Text(file.title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(PadStyle.primary)
                 .lineLimit(1)
             Spacer(minLength: 4)
             if hovering {
-                Image(systemName: "pencil")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
+                Button {
+                    onEdit()
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(PadStyle.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(PadStyle.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                }
+                .buttonStyle(.borderless)
+                .help("编辑笔记")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4.5)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(hovering ? PadStyle.primary.opacity(0.06) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(hovering ? PadStyle.border.opacity(0.45) : Color.clear, lineWidth: 0.6)
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onEdit() }

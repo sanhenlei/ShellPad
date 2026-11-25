@@ -136,66 +136,70 @@ struct NoteCodeHighlighter: CodeSyntaxHighlighter {
     }
 }
 
-// MARK: - 代码块容器：最大高度限制 + 内部滚动 + 复制按钮
+// MARK: - 代码块容器：顶部语言栏 + 优雅内滚 + 复制按钮
 
-/// 高度预判选分支：短代码自然高度，长代码进入固定 280pt 的内部滚动
+/// 高度预判选分支：短代码自然高度，长代码进入横向可滚容器（不再锁死 280pt 垂直高度，由外层预览 ScrollView 统一纵向滚动，避免双层纵向滚动条打架）
 /// （不用 ViewThatFits：它对长文本双分支双份排版，实测每帧布局成本约 40 倍，曾导致 sheet 呈现卡死）
 private struct NoteCodeBlock: View {
     let configuration: CodeBlockConfiguration
     @State private var copied = false
+    @State private var copyHovered = false
 
-    private static let heightCache: NSCache<NSString, NSNumber> = {
-        let c = NSCache<NSString, NSNumber>()
-        c.countLimit = 256
-        return c
-    }()
-
-    /// 预估渲染高度：保守窄宽+行距补偿，只会偏大（偏大只会更早进滚动分支，安全）
-    private static func estimatedHeight(of code: String) -> CGFloat {
-        if let cached = heightCache.object(forKey: code as NSString) { return cached.doubleValue }
-        let attributed = NSAttributedString(
-            string: code,
-            attributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)])
-        let rect = attributed.boundingRect(
-            with: NSSize(width: 240, height: CGFloat.greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin])
-        let height = ceil(rect.height * 1.3) + 24
-        heightCache.setObject(NSNumber(value: Double(height)), forKey: code as NSString)
-        return height
+    private var languageLabel: String {
+        let raw = (configuration.language ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? "text" : raw.lowercased()
     }
 
-    private var content: some View {
-        configuration.label
-            .relativeLineSpacing(.em(0.2))
-            .markdownTextStyle {
-                FontFamilyVariant(.monospaced)
-                FontSize(.em(0.85))
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private var headerBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "terminal")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(PadStyle.secondary.opacity(0.75))
+            Text(languageLabel)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(PadStyle.secondary)
+            Spacer()
+            copyButton
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .quaternaryLabelColor).opacity(0.10))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(PadStyle.border.opacity(0.45))
+                .frame(height: 0.75)
+        }
+    }
+
+    private var codeBody: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            configuration.label
+                .relativeLineSpacing(.em(0.25))
+                .markdownTextStyle {
+                    FontFamilyVariant(.monospaced)
+                    FontSize(.em(0.86))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     var body: some View {
-        Group {
-            if Self.estimatedHeight(of: configuration.content) <= 240 {
-                content
-            } else {
-                ScrollView([.horizontal, .vertical]) {
-                    content
-                }
-                .frame(height: 280)
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            headerBar
+            codeBody
         }
         .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(.quaternary.opacity(0.3))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(nsColor: .textBackgroundColor).opacity(0.65))
         )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(.separator.opacity(0.5))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(PadStyle.border.opacity(0.6), lineWidth: 0.75)
         )
-        .overlay(alignment: .topTrailing) { copyButton.padding(6) }
-        .markdownMargin(top: 0, bottom: 16)
+        .markdownMargin(top: 4, bottom: 14)
     }
 
     private var copyButton: some View {
@@ -206,13 +210,22 @@ private struct NoteCodeBlock: View {
             copied = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 10))
-                .padding(5)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 5))
+            HStack(spacing: 4) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(copied ? "已复制" : "复制")
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(copied ? PadStyle.success : (copyHovered ? PadStyle.primary : PadStyle.secondary))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(copied ? PadStyle.success.opacity(0.12) : (copyHovered ? PadStyle.primary.opacity(0.08) : Color.clear))
+            )
         }
-        .buttonStyle(.borderless)
-        .foregroundStyle(copied ? Color.green : Color.secondary)
+        .buttonStyle(.plain)
+        .onHover { copyHovered = $0 }
         .help("复制代码")
     }
 }
