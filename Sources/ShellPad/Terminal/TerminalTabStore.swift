@@ -141,6 +141,8 @@ final class TerminalTab: Identifiable, ObservableObject {
 /// 终端标签页集合：管理多终端生命周期、复制会话、分屏与激活状态
 @MainActor
 final class TerminalTabStore: ObservableObject {
+    /// 全局唯一实例：AppDelegate 的 shellpad:// URL 事件要在 App 结构体之外路由到同一份页签存储
+    static let shared = TerminalTabStore()
     @Published private(set) var tabs: [TerminalTab] = []
     @Published var activeTabID: UUID?
     /// 当只剩最后一个标签且用户触发 ⌘W 时置为 true，由主窗口弹出退出确认提示
