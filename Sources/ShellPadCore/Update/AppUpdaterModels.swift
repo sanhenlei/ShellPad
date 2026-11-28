@@ -1,23 +1,6 @@
 import Foundation
 
-/// 更新源类型
-public enum UpdateSourceKind: String, CaseIterable, Identifiable, Codable, Sendable {
-    case github = "github"
-    case libraryFolder = "libraryFolder"
-    case customURL = "customURL"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .github: return "GitHub 仓库"
-        case .libraryFolder: return "资料库同步目录"
-        case .customURL: return "自定义 JSON 地址"
-        }
-    }
-}
-
-/// 远端/本地更新清单（`version.json`）
+/// 远端更新清单（`version.json`）
 public struct UpdateFeedManifest: Codable, Equatable, Sendable {
     public let version: String
     public let build: String
