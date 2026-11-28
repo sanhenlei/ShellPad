@@ -16,6 +16,12 @@ public final class ShellPadSettings: ObservableObject {
         static let filePanelVisible = "shellpad.filePanel.visible"
         static let filePanelBookmarks = "shellpad.filePanel.bookmarks"
         static let sidebarWidth = "shellpad.sidebar.width"
+        static let autoCheckUpdates = "shellpad.update.autoCheck"
+        static let updateSourceKind = "shellpad.update.sourceKind"
+        static let updateGithubRepo = "shellpad.update.githubRepo"
+        static let updateGithubBranch = "shellpad.update.githubBranch"
+        static let updateCustomFeedURL = "shellpad.update.customFeedURL"
+        static let updateLastCheckTimestamp = "shellpad.update.lastCheckTimestamp"
     }
 
     private let defaults: UserDefaults
@@ -88,6 +94,36 @@ public final class ShellPadSettings: ObservableObject {
     /// 侧栏宽度可调范围
     public static let sidebarWidthRange: ClosedRange<Double> = 200...520
 
+    /// 启动时自动检查更新
+    @Published public var autoCheckUpdates: Bool {
+        didSet { defaults.set(autoCheckUpdates, forKey: Keys.autoCheckUpdates) }
+    }
+
+    /// 更新源类型（github / libraryFolder / customURL）
+    @Published public var updateSourceKind: String {
+        didSet { defaults.set(updateSourceKind, forKey: Keys.updateSourceKind) }
+    }
+
+    /// GitHub 仓库（owner/repo）
+    @Published public var updateGithubRepo: String {
+        didSet { defaults.set(updateGithubRepo, forKey: Keys.updateGithubRepo) }
+    }
+
+    /// GitHub 分支名
+    @Published public var updateGithubBranch: String {
+        didSet { defaults.set(updateGithubBranch, forKey: Keys.updateGithubBranch) }
+    }
+
+    /// 自定义 version.json 地址
+    @Published public var updateCustomFeedURL: String {
+        didSet { defaults.set(updateCustomFeedURL, forKey: Keys.updateCustomFeedURL) }
+    }
+
+    /// 上次检查更新时间戳（秒）
+    @Published public var updateLastCheckTimestamp: Double {
+        didSet { defaults.set(updateLastCheckTimestamp, forKey: Keys.updateLastCheckTimestamp) }
+    }
+
     /// 默认工作目录：与 ApexTerm 资料库工作台一致（~/Documents/AetherTerm）
     public static var defaultLibraryWorkdirPath: String {
         NSString(string: NSHomeDirectory())
@@ -114,5 +150,13 @@ public final class ShellPadSettings: ObservableObject {
         }
         let storedSidebarWidth = defaults.double(forKey: Keys.sidebarWidth)
         sidebarWidth = Self.sidebarWidthRange.contains(storedSidebarWidth) ? storedSidebarWidth : 252
+        autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) == nil ? true : defaults.bool(forKey: Keys.autoCheckUpdates)
+        updateSourceKind = defaults.string(forKey: Keys.updateSourceKind) ?? UpdateSourceKind.github.rawValue
+        let storedRepo = defaults.string(forKey: Keys.updateGithubRepo) ?? ""
+        updateGithubRepo = storedRepo.isEmpty ? "sanhenlei/ShellPad" : storedRepo
+        let storedBranch = defaults.string(forKey: Keys.updateGithubBranch) ?? ""
+        updateGithubBranch = storedBranch.isEmpty ? "main" : storedBranch
+        updateCustomFeedURL = defaults.string(forKey: Keys.updateCustomFeedURL) ?? ""
+        updateLastCheckTimestamp = defaults.double(forKey: Keys.updateLastCheckTimestamp)
     }
 }

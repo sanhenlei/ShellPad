@@ -134,4 +134,27 @@ final class TerminalTabStoreTests: XCTestCase {
         XCTAssertEqual(store.tabs.count, 1)
         XCTAssertTrue(store.showQuitConfirmation)
     }
+
+    func testNewRemoteTabAndDuplicateInheritsRemoteHost() {
+        let store = TerminalTabStore()
+        let host = TunnelHostProfile(
+            name: "测试跳板机",
+            source: .custom,
+            host: "192.0.2.15",
+            port: 2222,
+            username: "ops"
+        )
+
+        let remoteTab = store.newRemoteTab(host: host)
+        XCTAssertEqual(store.tabs.count, 2)
+        XCTAssertEqual(store.activeTabID, remoteTab.id)
+        XCTAssertTrue(remoteTab.controller.isRemote)
+        XCTAssertEqual(remoteTab.controller.remoteHost, host)
+        XCTAssertEqual(remoteTab.controller.tabTitle, "测试跳板机")
+
+        let duplicated = store.duplicate(remoteTab)
+        XCTAssertEqual(store.tabs.count, 3)
+        XCTAssertTrue(duplicated.controller.isRemote)
+        XCTAssertEqual(duplicated.controller.remoteHost, host, "复制远程会话页签应继承相同的远程服务器配置")
+    }
 }

@@ -6,8 +6,11 @@ import SwiftUI
 struct MainWindowView: View {
     @ObservedObject var tabStore: TerminalTabStore
     @StateObject private var library = LibraryStore.shared
+    @ObservedObject private var tunnelManager = SSHTunnelManager.shared
+    @ObservedObject private var updater = AppUpdater.shared
     @ObservedObject private var settings = ShellPadSettings.shared
     @State private var showInspector = false
+    @State private var showTunnels = false
 
     private let commandRunner = LocalCommandRunner()
 
@@ -30,8 +33,18 @@ struct MainWindowView: View {
         .sheet(isPresented: $showInspector) {
             ProcessInspectorView(runner: commandRunner, isPresented: $showInspector)
         }
+        .sheet(isPresented: $showTunnels) {
+            TunnelManagerSheet(isPresented: $showTunnels)
+        }
+        .sheet(isPresented: $updater.isSheetPresented) {
+            UpdateSheet()
+        }
+        .onAppear {
+            AppUpdater.shared.checkOnLaunchIfNeeded()
+        }
         .alert("退出 ShellPad？", isPresented: $tabStore.showQuitConfirmation) {
             Button("退出程序", role: .destructive) {
+                SSHTunnelManager.shared.stopAll()
                 for tab in tabStore.tabs {
                     tab.shutdownAllSessions()
                 }
@@ -49,9 +62,13 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private var workspaceArea: some View {
-        let terminalArea = TerminalAreaView(store: tabStore) {
-            showInspector = true
-        }
+        let terminalArea = TerminalAreaView(
+            store: tabStore,
+            remoteHosts: tunnelManager.hosts,
+            activeTunnelCount: tunnelManager.runningTunnelCount,
+            onOpenTunnels: { showTunnels = true },
+            onOpenInspector: { showInspector = true }
+        )
 
         if settings.filePanelVisible {
             switch settings.filePanelPosition {

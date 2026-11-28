@@ -4,9 +4,10 @@
 #
 # 用法：
 #   ./scripts/build_local.sh                # 打包并安装到 /Applications（默认；运行中的应用会询问覆盖重启）
-#   ./scripts/build_local.sh --no-install   # 只打包到 .build/ShellPad.app，不安装
-#   ./scripts/build_local.sh --test         # 打包前先跑全量测试
-#   ./scripts/build_local.sh 0.2.0          # 指定版本号（默认 0.1.0）
+#   ./scripts/build_local.sh --no-install      # 只打包到 .build/ShellPad.app，不安装
+#   ./scripts/build_local.sh --test            # 打包前先跑全量测试
+#   ./scripts/build_local.sh --publish-library # 顺便同步 version.json 和 dmg 到资料库 updates/
+#   ./scripts/build_local.sh 0.2.0             # 指定版本号（默认 0.1.0）
 
 set -euo pipefail
 
@@ -16,16 +17,18 @@ BUNDLE_ID="com.shellpad.app"
 VERSION="0.1.0"
 RUN_TESTS=0
 NO_INSTALL=0
+PUBLISH_LIBRARY=0
 
 for arg in "$@"; do
   case "$arg" in
     --test) RUN_TESTS=1 ;;
     --no-install) NO_INSTALL=1 ;;
+    --publish-library) PUBLISH_LIBRARY=1 ;;
     --install) ;; # 兼容旧参数：现在安装已是默认行为
     *) VERSION="$arg" ;;
   esac
 done
-BUILD="$(date +%Y%m%d)01"
+BUILD="$(date +%Y%m%d%H%M)"
 
 echo "==> ShellPad $VERSION (build $BUILD) 本地打包"
 
@@ -121,7 +124,33 @@ DMG_PATH="$ROOT/$APP_NAME.dmg"
 rm -f "$DMG_PATH"
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH" >/dev/null
 rm -rf "$STAGING"
-echo "==> dmg 已生成：$DMG_PATH"
+DMG_SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
+PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+VERSION_JSON="$ROOT/version.json"
+cat > "$VERSION_JSON" <<JSON
+{
+  "version": "$VERSION",
+  "build": "$BUILD",
+  "sha256": "$DMG_SHA256",
+  "dmgURL": "https://github.com/sanhenlei/ShellPad/raw/main/ShellPad.dmg",
+  "notes": "ShellPad $VERSION (build $BUILD)",
+  "publishedAt": "$PUBLISHED_AT"
+}
+JSON
+echo "==> dmg 已生成：$DMG_PATH (sha256: $DMG_SHA256)"
+echo "==> version.json 已更新：$VERSION_JSON"
+
+if [ "$PUBLISH_LIBRARY" -eq 1 ]; then
+  LIB_DIR="$(defaults read "$BUNDLE_ID" shellpad.library.workdirPath 2>/dev/null || true)"
+  if [ -n "$LIB_DIR" ] && [ -d "$LIB_DIR" ]; then
+    mkdir -p "$LIB_DIR/updates"
+    cp "$VERSION_JSON" "$LIB_DIR/updates/version.json"
+    cp "$DMG_PATH" "$LIB_DIR/updates/$APP_NAME.dmg"
+    echo "==> 已同步更新包到资料库：$LIB_DIR/updates/"
+  else
+    echo "警告：未检测到已配置的资料库目录，跳过 --publish-library"
+  fi
+fi
 
 # ---------- 7. 安装（默认执行，--no-install 跳过） ----------
 if [ "$NO_INSTALL" -eq 1 ]; then

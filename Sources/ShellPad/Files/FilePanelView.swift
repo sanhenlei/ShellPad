@@ -24,6 +24,19 @@ struct FilePanelView: View {
     @State private var newFolderName = "新建文件夹"
     @State private var pendingDelete: [FileEntry] = []
     @State private var deleteDialogVisible = false
+    @State private var panelWidth: CGFloat = 640
+
+    private enum LayoutMode {
+        case compact   // < 430pt（左右停靠窄面板）
+        case medium    // 430..<600pt
+        case wide      // >= 600pt（上下停靠宽面板）
+    }
+
+    private var layoutMode: LayoutMode {
+        if panelWidth < 430 { return .compact }
+        if panelWidth < 600 { return .medium }
+        return .wide
+    }
 
     init(onOpenInTerminal: @escaping (String) -> Void) {
         self.onOpenInTerminal = onOpenInTerminal
@@ -44,6 +57,16 @@ struct FilePanelView: View {
             footer
         }
         .background(PadStyle.surface)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { panelWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, newWidth in
+                        panelWidth = newWidth
+                    }
+            }
+        )
+        .clipped()
         .onAppear { reload() }
         .sheet(item: $editorTarget) { target in
             QuickEditorSheet(entry: target)
@@ -75,66 +98,160 @@ struct FilePanelView: View {
 
     // MARK: - 工具栏
 
+    @ViewBuilder
     private var toolbar: some View {
-        HStack(spacing: 6) {
-            PadIconButton(icon: "chevron.up", label: "上一级", size: 24, iconSize: 10) {
-                navigateUp()
+        if layoutMode == .compact {
+            VStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    PadIconButton(icon: "chevron.up", label: "上一级", size: 24, iconSize: 10) {
+                        navigateUp()
+                    }
+                    PadIconButton(icon: "arrow.clockwise", label: "刷新", size: 24, iconSize: 10) {
+                        reload()
+                    }
+                    pathField
+                    PadIconButton(icon: "terminal", label: "在当前终端页签中打开此路径", size: 24, iconSize: 11) {
+                        openInTerminal()
+                    }
+                    bookmarksMenu
+                }
+                HStack(spacing: 5) {
+                    searchField
+                        .frame(maxWidth: .infinity)
+                    PadIconButton(icon: showHidden ? "eye" : "eye.slash", label: "显示/隐藏隐藏文件", size: 24, iconSize: 10) {
+                        showHidden.toggle()
+                        reload()
+                    }
+                    PadIconButton(icon: "folder.badge.plus", label: "新建文件夹", size: 24, iconSize: 10) {
+                        newFolderName = "新建文件夹"
+                        newFolderVisible = true
+                    }
+                    dockPositionMenu
+                }
             }
-            PadIconButton(icon: "arrow.clockwise", label: "刷新", size: 24, iconSize: 10) {
-                reload()
-            }
-
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        } else {
             HStack(spacing: 6) {
-                Image(systemName: "folder")
-                    .font(.system(size: 10))
-                    .foregroundStyle(PadStyle.secondary)
-                TextField("路径（回车跳转，⌘L 聚焦）", text: $path)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .onSubmit { reload() }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6).stroke(PadStyle.border.opacity(0.6))
-            }
+                PadIconButton(icon: "chevron.up", label: "上一级", size: 24, iconSize: 10) {
+                    navigateUp()
+                }
+                PadIconButton(icon: "arrow.clockwise", label: "刷新", size: 24, iconSize: 10) {
+                    reload()
+                }
 
-            PadIconButton(icon: "terminal", label: "在当前终端页签中打开此路径", size: 24, iconSize: 11) {
-                openInTerminal()
-            }
+                pathField
 
-            bookmarksMenu
+                PadIconButton(icon: "terminal", label: "在当前终端页签中打开此路径", size: 24, iconSize: 11) {
+                    openInTerminal()
+                }
 
-            Spacer()
+                bookmarksMenu
 
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 10))
-                    .foregroundStyle(PadStyle.secondary)
-                TextField("搜索", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11))
-                    .frame(width: 110)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6).stroke(PadStyle.border.opacity(0.6))
-            }
+                searchField
+                    .frame(width: layoutMode == .wide ? 130 : 100)
 
-            PadIconButton(icon: showHidden ? "eye" : "eye.slash", label: "显示/隐藏隐藏文件", size: 24, iconSize: 10) {
-                showHidden.toggle()
-                reload()
+                PadIconButton(icon: showHidden ? "eye" : "eye.slash", label: "显示/隐藏隐藏文件", size: 24, iconSize: 10) {
+                    showHidden.toggle()
+                    reload()
+                }
+                PadIconButton(icon: "folder.badge.plus", label: "新建文件夹", size: 24, iconSize: 10) {
+                    newFolderName = "新建文件夹"
+                    newFolderVisible = true
+                }
+                dockPositionMenu
             }
-            PadIconButton(icon: "folder.badge.plus", label: "新建文件夹", size: 24, iconSize: 10) {
-                newFolderName = "新建文件夹"
-                newFolderVisible = true
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private var dockPositionIcon: String {
+        switch settings.filePanelPosition {
+        case "top": return "rectangle.tophalf.inset.filled"
+        case "left": return "rectangle.leadinghalf.inset.filled"
+        case "right": return "rectangle.trailinghalf.inset.filled"
+        default: return "rectangle.bottomhalf.inset.filled"
+        }
+    }
+
+    private var dockPositionMenu: some View {
+        Menu {
+            Text("停靠位置")
+            ForEach([
+                ("bottom", "下方", "rectangle.bottomhalf.inset.filled"),
+                ("top", "上方", "rectangle.tophalf.inset.filled"),
+                ("left", "左侧", "rectangle.leadinghalf.inset.filled"),
+                ("right", "右侧", "rectangle.trailinghalf.inset.filled"),
+            ], id: \.0) { key, title, icon in
+                Button {
+                    settings.filePanelPosition = key
+                } label: {
+                    if settings.filePanelPosition == key {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Label(title, systemImage: icon)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: dockPositionIcon)
+                .font(.system(size: 10.5))
+                .foregroundStyle(PadStyle.secondary)
+                .frame(width: 24, height: 24)
+                .background(RoundedRectangle(cornerRadius: 6).fill(PadStyle.subtleSurface))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(PadStyle.border.opacity(0.5)))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("切换文件面板停靠位置")
+    }
+
+    private var pathField: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "folder")
+                .font(.system(size: 10))
+                .foregroundStyle(PadStyle.secondary)
+            TextField("路径（回车跳转）", text: $path)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5, design: .monospaced))
+                .onSubmit { reload() }
+        }
+        .frame(minWidth: 60, maxWidth: .infinity)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6).stroke(PadStyle.border.opacity(0.6))
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10))
+                .foregroundStyle(PadStyle.secondary)
+            TextField("搜索", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(PadStyle.secondary)
+                }
+                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6).stroke(PadStyle.border.opacity(0.6))
+        }
     }
 
     private var bookmarksMenu: some View {
@@ -177,15 +294,20 @@ struct FilePanelView: View {
 
     private var tableHeader: some View {
         HStack(spacing: 8) {
-            Text("名称").frame(maxWidth: .infinity, alignment: .leading)
-            Text("大小").frame(width: 80, alignment: .trailing)
-            Text("权限").frame(width: 100, alignment: .leading)
-            Text("修改时间").frame(width: 140, alignment: .leading)
-            Text("操作").frame(width: 120, alignment: .trailing)
+            Text("名称").frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+            if layoutMode != .compact {
+                Text("大小").frame(width: 72, alignment: .trailing)
+            }
+            if layoutMode == .wide {
+                Text("权限").frame(width: 92, alignment: .leading)
+                Text("修改时间").frame(width: 136, alignment: .leading)
+            }
+            Text(layoutMode == .compact ? "大小 / 操作" : "操作")
+                .frame(width: layoutMode == .compact ? 64 : 52, alignment: .trailing)
         }
         .font(.system(size: 10.5, weight: .semibold))
         .foregroundColor(PadStyle.secondary)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, layoutMode == .compact ? 10 : 12)
         .padding(.vertical, 5)
         .background(PadStyle.subtleSurface.opacity(0.6))
     }
@@ -214,7 +336,9 @@ struct FilePanelView: View {
                 ForEach(filteredEntries) { entry in
                     FileEntryRow(
                         entry: entry,
-                        isSelected: selectedPaths.contains(entry.path)
+                        isSelected: selectedPaths.contains(entry.path),
+                        compact: layoutMode == .compact,
+                        showMetadataColumns: layoutMode == .wide
                     ) {
                         handlePrimaryAction(entry)
                     } onSelect: {
@@ -406,6 +530,8 @@ struct FilePanelView: View {
 private struct FileEntryRow: View {
     let entry: FileEntry
     let isSelected: Bool
+    let compact: Bool
+    let showMetadataColumns: Bool
     let onOpen: () -> Void
     let onSelect: () -> Void
     let onRename: () -> Void
@@ -430,33 +556,53 @@ private struct FileEntryRow: View {
                 .foregroundColor(entry.isParentNavigationEntry ? PadStyle.secondary : PadStyle.primary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 60, maxWidth: .infinity, alignment: .leading)
 
-            Text(entry.formattedSize)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(PadStyle.secondary)
-                .frame(width: 80, alignment: .trailing)
-
-            Text(entry.permissionString)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundColor(PadStyle.secondary)
-                .frame(width: 100, alignment: .leading)
-
-            Text(entry.modificationDate.formatted(date: .abbreviated, time: .shortened))
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundColor(PadStyle.secondary)
-                .lineLimit(1)
-                .frame(width: 140, alignment: .leading)
-
-            HStack(spacing: 4) {
-                if hovered && !entry.isParentNavigationEntry {
-                    PadIconButton(icon: "pencil", label: "快速编辑", size: 20, iconSize: 9) { onQuickLook() }
-                    PadIconButton(icon: "folder", label: "在 Finder 中显示", size: 20, iconSize: 9) { onRevealInFinder() }
-                }
+            if !compact {
+                Text(entry.formattedSize)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(PadStyle.secondary)
+                    .frame(width: 72, alignment: .trailing)
             }
-            .frame(width: 120, alignment: .trailing)
+
+            if showMetadataColumns {
+                Text(entry.permissionString)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(PadStyle.secondary)
+                    .frame(width: 92, alignment: .leading)
+
+                Text(entry.modificationDate.formatted(date: .abbreviated, time: .shortened))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(PadStyle.secondary)
+                    .lineLimit(1)
+                    .frame(width: 136, alignment: .leading)
+            }
+
+            if compact {
+                ZStack(alignment: .trailing) {
+                    if hovered && !entry.isParentNavigationEntry {
+                        HStack(spacing: 4) {
+                            PadIconButton(icon: "pencil", label: "快速编辑", size: 20, iconSize: 9) { onQuickLook() }
+                            PadIconButton(icon: "folder", label: "在 Finder 中显示", size: 20, iconSize: 9) { onRevealInFinder() }
+                        }
+                    } else {
+                        Text(entry.formattedSize)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(PadStyle.secondary)
+                    }
+                }
+                .frame(width: 64, alignment: .trailing)
+            } else {
+                HStack(spacing: 4) {
+                    if hovered && !entry.isParentNavigationEntry {
+                        PadIconButton(icon: "pencil", label: "快速编辑", size: 20, iconSize: 9) { onQuickLook() }
+                        PadIconButton(icon: "folder", label: "在 Finder 中显示", size: 20, iconSize: 9) { onRevealInFinder() }
+                    }
+                }
+                .frame(width: 52, alignment: .trailing)
+            }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, compact ? 10 : 12)
         .padding(.vertical, 4)
         .background(
             dropTargeted

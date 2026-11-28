@@ -1,10 +1,11 @@
 import AppKit
 import Foundation
+import os
 import ShellPadCore
 import SwiftTerm
 
 /// 终端控制器：持有当前 `LocalProcessTerminalView` 的引用，
-/// 供侧栏命令注入、重开 shell、窗口标题联动等操作使用。
+/// 供侧栏命令注入、重开 shell、窗口标题联动及远程 SSH 会话使用。
 @MainActor
 final class TerminalController: ObservableObject {
     /// 当前 shell 标题（由 OSC 0/2 转义序列更新，如 "user@host — zsh"）
@@ -23,21 +24,44 @@ final class TerminalController: ObservableObject {
     /// 启动时使用的初始工作目录（复制会话/分屏时继承原会话工作目录，默认 nil 使用家目录）
     var initialWorkingDirectory: String?
 
+    /// 关联的远程 SSH 服务器配置（nil 表示本机登录 Shell）
+    let remoteHost: TunnelHostProfile?
+
+    /// 是否为远程 SSH 会话
+    var isRemote: Bool { remoteHost != nil }
+
     /// 终端视图获得焦点或被点击时的回调（用于分屏模式下自动切换当前激活窗格）
     var onActivated: (() -> Void)?
 
     /// 最近一次已应用的字体与主题快照（避免 SwiftUI 重绘时重复注入 OSC 序列和重置字体）
     private var appliedAppearanceKey: String?
 
+    /// 临时 askpass 脚本路径（线程安全包装，确保 deinit / 退出时可无警告清理）
+    private let askPassCleanup = OSAllocatedUnfairLock<String?>(initialState: nil)
+
     /// 用户默认登录 shell（$SHELL），回退 /bin/zsh
     static let defaultShell: String = {
         ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
     }()
 
-    init(initialWorkingDirectory: String? = nil) {
+    init(initialWorkingDirectory: String? = nil, remoteHost: TunnelHostProfile? = nil) {
         self.initialWorkingDirectory = initialWorkingDirectory
-        if let dir = initialWorkingDirectory {
+        self.remoteHost = remoteHost
+        if let remoteHost {
+            self.shellTitle = remoteHost.name
+        } else if let dir = initialWorkingDirectory {
             self.currentDirectory = dir
+        }
+    }
+
+    deinit {
+        let path = askPassCleanup.withLock { current -> String? in
+            let p = current
+            current = nil
+            return p
+        }
+        if let path {
+            unlink(path)
         }
     }
 
@@ -130,6 +154,40 @@ final class TerminalController: ObservableObject {
 
     private func startShell(in view: LocalProcessTerminalView) {
         shellExited = false
+        cleanupAskPass()
+
+        if let remoteHost {
+            var env = Terminal.getEnvironmentVariables(termName: "xterm-256color") + ["CLICOLOR=1"]
+            var useAskPass = false
+            if remoteHost.authMethod == .password,
+               let secret = TunnelSecretStore.shared.secret(for: remoteHost.id),
+               !secret.isEmpty {
+                let scriptURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("shellpad-ssh-askpass-\(UUID().uuidString).sh")
+                let scriptBody = "#!/bin/sh\nprintf '%s\\n' \"$SHELLPAD_SSH_SECRET\"\n"
+                if (try? Data(scriptBody.utf8).write(to: scriptURL, options: .atomic)) != nil {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+                    askPassCleanup.withLock { $0 = scriptURL.path }
+                    env.append(contentsOf: [
+                        "SSH_ASKPASS=\(scriptURL.path)",
+                        "SSH_ASKPASS_REQUIRE=force",
+                        "DISPLAY=shellpad:0",
+                        "SHELLPAD_SSH_SECRET=\(secret)",
+                    ])
+                    useAskPass = true
+                }
+            }
+            let sshArgs = SSHTunnelManager.buildInteractiveSSHArguments(for: remoteHost, useAskPass: useAskPass)
+            view.startProcess(
+                executable: "/usr/bin/ssh",
+                args: sshArgs,
+                environment: env,
+                execName: "ssh",
+                currentDirectory: NSHomeDirectory()
+            )
+            return
+        }
+
         let startDir = resolvedWorkingDirectory
         // 环境沿用 SwiftTerm 默认（TERM=xterm-256color、COLORTERM、LANG、USER/HOME 白名单），
         // 额外注入 CLICOLOR=1：与 Terminal.app 行为对齐，裸 zsh 机器上 ls 才会输出目录颜色；
@@ -143,9 +201,23 @@ final class TerminalController: ObservableObject {
         )
     }
 
+    /// 清理临时 askpass 脚本
+    func cleanupAskPass() {
+        let path = askPassCleanup.withLock { current -> String? in
+            let p = current
+            current = nil
+            return p
+        }
+        if let path {
+            unlink(path)
+        }
+    }
+
     /// 重开 shell：终止旧进程并重建终端视图
     func restartShell() {
-        initialWorkingDirectory = resolvedWorkingDirectory
+        if remoteHost == nil {
+            initialWorkingDirectory = resolvedWorkingDirectory
+        }
         shutdownSession()
         sessionID = UUID()
     }
@@ -153,16 +225,20 @@ final class TerminalController: ObservableObject {
     /// 关闭会话（关闭标签页或分屏窗格时调用）：终止 shell 并释放视图
     func shutdownSession() {
         appliedAppearanceKey = nil
+        cleanupAskPass()
         terminalView?.terminate()
         terminalView = nil
     }
 
     // MARK: - 标签页显示名
 
-    /// 标签页显示名：`用户名@路径`（如 wjh@~/work）。
+    /// 标签页显示名：`用户名@路径`（如 wjh@~/work）；远程 SSH 页签直接显示服务器名称。
     /// 路径优先取 OSC 7 上报的工作目录，回退解析 shell 标题（oh-my-zsh 风格 user@host:路径）；
     /// 家目录缩写为 ~，路径超长时省略左侧保留右侧（深层目录名可见）。
     var tabTitle: String {
+        if let remoteHost {
+            return Self.tailTruncate(remoteHost.name, max: Self.maxTabTitleLength)
+        }
         let rawPath = currentDirectory.flatMap { Self.cleanReportedPath($0) }
             ?? Self.pathFromWindowTitle(shellTitle)
         guard var path = rawPath else {

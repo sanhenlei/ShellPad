@@ -97,11 +97,13 @@ struct TerminalHostView: NSViewRepresentable {
 
         func processTerminated(source: TerminalView, exitCode: Int32?) {
             controller.shellExited = true
+            controller.cleanupAskPass()
         }
 
         func processFailedToStart(source: TerminalView, error: LocalProcessError) {
             controller.shellTitle = "启动失败"
             controller.shellExited = true
+            controller.cleanupAskPass()
         }
     }
 }

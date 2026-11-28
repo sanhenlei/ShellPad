@@ -58,8 +58,11 @@ final class TerminalTab: Identifiable, ObservableObject {
         secondaryController != nil && splitDirection != nil
     }
 
-    init(initialWorkingDirectory: String? = nil) {
-        self.primaryController = TerminalController(initialWorkingDirectory: initialWorkingDirectory)
+    init(initialWorkingDirectory: String? = nil, remoteHost: TunnelHostProfile? = nil) {
+        self.primaryController = TerminalController(
+            initialWorkingDirectory: initialWorkingDirectory,
+            remoteHost: remoteHost
+        )
         bindPrimary()
     }
 
@@ -93,7 +96,10 @@ final class TerminalTab: Identifiable, ObservableObject {
             isPrimaryFocused = false
             return existing
         }
-        let secondary = TerminalController(initialWorkingDirectory: inheritedDir)
+        let secondary = TerminalController(
+            initialWorkingDirectory: inheritedDir,
+            remoteHost: controller.remoteHost
+        )
         secondaryController = secondary
         splitDirection = direction
         isPrimaryFocused = false
@@ -158,7 +164,7 @@ final class TerminalTabStore: ObservableObject {
         newTab()
     }
 
-    /// 新建终端标签（shell 立即启动，可提前建好备用）
+    /// 新建本机终端标签（shell 立即启动，可提前建好备用）
     @discardableResult
     func newTab(initialWorkingDirectory: String? = nil) -> TerminalTab {
         let tab = TerminalTab(initialWorkingDirectory: initialWorkingDirectory)
@@ -167,11 +173,25 @@ final class TerminalTabStore: ObservableObject {
         return tab
     }
 
-    /// 复制会话：紧挨源标签右侧新建一个继承相同工作目录的会话页签并激活
+    /// 新建远程 SSH 服务器终端标签并激活
+    @discardableResult
+    func newRemoteTab(host: TunnelHostProfile) -> TerminalTab {
+        let tab = TerminalTab(remoteHost: host)
+        tabs.append(tab)
+        activeTab = tab
+        return tab
+    }
+
+    /// 复制会话：紧挨源标签右侧新建一个继承相同工作目录（或远程主机）的会话页签并激活
     @discardableResult
     func duplicate(_ sourceTab: TerminalTab) -> TerminalTab {
-        let dir = sourceTab.controller.resolvedWorkingDirectory
-        let duplicated = TerminalTab(initialWorkingDirectory: dir)
+        let duplicated: TerminalTab
+        if let remoteHost = sourceTab.controller.remoteHost {
+            duplicated = TerminalTab(remoteHost: remoteHost)
+        } else {
+            let dir = sourceTab.controller.resolvedWorkingDirectory
+            duplicated = TerminalTab(initialWorkingDirectory: dir)
+        }
         if let index = tabs.firstIndex(where: { $0.id == sourceTab.id }) {
             tabs.insert(duplicated, at: index + 1)
         } else {

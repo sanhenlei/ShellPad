@@ -19,6 +19,12 @@ struct ShellPadApp: App {
         }
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    AppDelegate.ensureMainWindowVisible()
+                    Task { await AppUpdater.shared.checkForUpdates(manual: true) }
+                }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("新建终端标签") {
                     AppDelegate.ensureMainWindowVisible()
@@ -144,6 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        SSHTunnelManager.shared.stopAll()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

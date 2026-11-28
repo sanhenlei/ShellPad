@@ -2,10 +2,14 @@ import AppKit
 import ShellPadCore
 import SwiftUI
 
-/// 设置窗口：资料库 / 终端 / 文件面板
+/// 设置窗口：资料库 / 终端 / 文件面板 / 更新
 struct SettingsView: View {
     @ObservedObject private var settings = ShellPadSettings.shared
     @ObservedObject private var library = LibraryStore.shared
+    @ObservedObject private var updater = AppUpdater.shared
+
+    @State private var githubTokenInput = ""
+    @State private var tokenSavedNotice = false
 
     private let monoFamilies = ["", "Menlo", "Monaco", "Courier New", "Andale Mono"]
 
@@ -25,7 +29,7 @@ struct SettingsView: View {
                             Button("断开", role: .destructive) { library.disconnect() }
                         }
                     }
-                    Text("目录下 commands/ 与 notes/ 作为命令与笔记来源，与 ApexTerm 资料库工作台格式互通。")
+                    Text("目录下 commands/ 与 notes/ 作为命令与笔记来源，tunnels/ 存放端口转发配置（不含密码），与 ApexTerm 资料库工作台格式互通。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -79,8 +83,66 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("文件面板", systemImage: "folder") }
+
+            Form {
+                Section("版本检查") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("ShellPad v\(updater.currentVersion) (build \(updater.currentBuild))")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            if let date = updater.lastCheckedDate {
+                                Text("上次检查：\(date.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("立即检查更新") {
+                            Task { await updater.checkForUpdates(manual: true) }
+                        }
+                    }
+                    Toggle("启动时自动检查更新", isOn: $settings.autoCheckUpdates)
+                }
+
+                Section("更新源") {
+                    Picker("更新方式", selection: $settings.updateSourceKind) {
+                        ForEach(UpdateSourceKind.allCases) { kind in
+                            Text(kind.displayName).tag(kind.rawValue)
+                        }
+                    }
+
+                    if settings.updateSourceKind == UpdateSourceKind.github.rawValue {
+                        TextField("GitHub 仓库 (owner/repo)", text: $settings.updateGithubRepo)
+                        TextField("分支", text: $settings.updateGithubBranch)
+                        HStack(spacing: 8) {
+                            SecureField("GitHub Token（私有仓库必填，公开可留空）", text: $githubTokenInput)
+                            Button(tokenSavedNotice ? "已保存" : "保存 Token") {
+                                updater.saveGithubToken(githubTokenInput)
+                                tokenSavedNotice = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    tokenSavedNotice = false
+                                }
+                            }
+                        }
+                        Text("Token 仅保存至本机 Application Support (0600)，不会同步到资料库。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else if settings.updateSourceKind == UpdateSourceKind.libraryFolder.rawValue {
+                        Text("将从资料库目录的 updates/version.json 与 updates/ShellPad.dmg 读取更新（配合 OneDrive/iCloud 自动同步，免配置 Token）。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        TextField("version.json 地址", text: $settings.updateCustomFeedURL)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("更新", systemImage: "arrow.down.circle") }
+            .onAppear {
+                githubTokenInput = updater.loadGithubToken()
+            }
         }
-        .frame(width: 480, height: 320)
+        .frame(width: 500, height: 360)
     }
 
     private func chooseWorkdir() {

@@ -1,9 +1,12 @@
 import ShellPadCore
 import SwiftUI
 
-/// 终端区域：单行工具栏（标签页 + 文件面板/监视中心/重开）+ 激活标签的终端视图（支持单窗格与四向分屏）
+/// 终端区域：单行工具栏（标签页 + 文件面板/端口转发/监视中心/重开）+ 激活标签的终端视图（支持单窗格与四向分屏）
 struct TerminalAreaView: View {
     @ObservedObject var store: TerminalTabStore
+    var remoteHosts: [TunnelHostProfile] = []
+    var activeTunnelCount: Int = 0
+    var onOpenTunnels: () -> Void = {}
     let onOpenInspector: () -> Void
 
     @ObservedObject private var settings = ShellPadSettings.shared
@@ -34,10 +37,7 @@ struct TerminalAreaView: View {
         HStack(spacing: 6) {
             tabScrollArea
 
-            PadIconButton(icon: "plus", label: "新建终端标签 (⌘T)", size: 24, iconSize: 11) {
-                store.newTab()
-            }
-            .keyboardShortcut("t", modifiers: .command)
+            newTabMenu
 
             Divider()
                 .frame(height: 16)
@@ -45,6 +45,8 @@ struct TerminalAreaView: View {
             splitToolbarMenu
 
             filePanelMenu
+
+            tunnelToolbarButton
 
             PadIconButton(icon: "list.bullet.rectangle.portrait", label: "进程与服务监视中心 (⌘I)", size: 24, iconSize: 11) {
                 onOpenInspector()
@@ -181,6 +183,55 @@ struct TerminalAreaView: View {
         }
     }
 
+    private var newTabMenu: some View {
+        Menu {
+            Button {
+                store.newTab()
+            } label: {
+                Label("本机终端", systemImage: "terminal")
+            }
+
+            Divider()
+
+            if remoteHosts.isEmpty {
+                Button {
+                    onOpenTunnels()
+                } label: {
+                    Label("添加远程服务器…", systemImage: "plus.circle")
+                }
+            } else {
+                Text("远程服务器")
+                ForEach(remoteHosts) { host in
+                    Button {
+                        store.newRemoteTab(host: host)
+                    } label: {
+                        Label(
+                            "\(host.name) (\(host.displayEndpoint))",
+                            systemImage: host.source == .sshConfig ? "doc.text" : "server.rack"
+                        )
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(PadStyle.secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(PadStyle.subtleSurface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.75)
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("新建终端标签（本机终端 / 远程服务器）")
+    }
+
     private var splitToolbarMenu: some View {
         Menu {
             ForEach(TerminalSplitDirection.allCases) { direction in
@@ -221,48 +272,40 @@ struct TerminalAreaView: View {
     }
 
     private var filePanelMenu: some View {
-        Menu {
-            Button {
-                settings.filePanelVisible.toggle()
-            } label: {
-                if settings.filePanelVisible {
-                    Label("隐藏文件面板", systemImage: "checkmark.rectangle")
-                } else {
-                    Text("显示文件面板")
-                }
-            }
-            Divider()
-            Text("停靠位置")
-            ForEach([("bottom", "下方"), ("top", "上方"), ("left", "左侧"), ("right", "右侧")], id: \.0) { key, title in
-                Button {
-                    settings.filePanelPosition = key
-                    settings.filePanelVisible = true
-                } label: {
-                    if settings.filePanelPosition == key {
-                        Label(title, systemImage: "checkmark")
-                    } else {
-                        Text(title)
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: settings.filePanelVisible ? "folder.fill" : "folder")
-                .font(.system(size: 11))
-                .foregroundStyle(settings.filePanelVisible ? PadStyle.accent : PadStyle.secondary)
-                .frame(width: 24, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(settings.filePanelVisible ? PadStyle.accent.opacity(0.14) : PadStyle.subtleSurface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(settings.filePanelVisible ? PadStyle.accent.opacity(0.45) : PadStyle.border.opacity(0.45), lineWidth: 0.75)
-                )
+        PadIconButton(
+            icon: settings.filePanelVisible ? "folder.fill" : "folder",
+            label: settings.filePanelVisible ? "隐藏文件面板 (⌘\\)" : "显示文件面板 (⌘\\)",
+            size: 24,
+            iconSize: 11,
+            isActive: settings.filePanelVisible
+        ) {
+            settings.filePanelVisible.toggle()
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("文件面板 (⌘\\)")
+    }
+
+    private var tunnelToolbarButton: some View {
+        PadIconButton(
+            icon: "arrow.triangle.swap",
+            label: activeTunnelCount > 0 ? "SSH 端口转发（\(activeTunnelCount) 条运行中 · ⇧⌘F）" : "SSH 端口转发 (⇧⌘F)",
+            size: 24,
+            iconSize: 11,
+            isActive: activeTunnelCount > 0
+        ) {
+            onOpenTunnels()
+        }
+        .keyboardShortcut("f", modifiers: [.command, .shift])
+        .overlay(alignment: .topTrailing) {
+            if activeTunnelCount > 0 {
+                Text("\(activeTunnelCount)")
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 3.5)
+                    .padding(.vertical, 0.5)
+                    .background(PadStyle.success, in: Capsule())
+                    .offset(x: 4, y: -4)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 
@@ -434,6 +477,11 @@ private struct TerminalTabButton: View {
             Circle()
                 .fill(activeController.shellExited ? PadStyle.error : PadStyle.success)
                 .frame(width: 6, height: 6)
+            if activeController.isRemote {
+                Image(systemName: "server.rack")
+                    .font(.system(size: 9))
+                    .foregroundStyle(isActive ? PadStyle.accent : PadStyle.secondary)
+            }
             if tab.isSplit {
                 Image(systemName: "rectangle.split.2x1.fill")
                     .font(.system(size: 9))
