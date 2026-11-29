@@ -2,7 +2,7 @@
   "version": "0.1.0",
   "build": "202611290048",
   "sha256": "290a37dc340b08ddb12e84aa399bb79f7196a6a6a8bcf40ed26a52d274621a6f",
-  "dmgURL": "https://github.com/sanhenlei/ShellPad/raw/main/ShellPad.dmg",
+  "dmgURL": "https://github.com/sanhenlei/ShellPad/releases/download/v0.1.0/ShellPad.dmg",
   "notes": "ShellPad 0.1.0 (build 202611290048)",
   "publishedAt": "2026-11-28T16:49:40Z"
 }
