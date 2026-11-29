@@ -5,7 +5,7 @@
 ## 构建与测试
 
 - 开发构建：`swift build`；全量测试：`swift test`（改动 `ShellPadCore` 后必须全绿）
-- 本地打包：`./scripts/build_local.sh [--install|--test]`，产物 ad-hoc 签名**仅限本机自用，严禁对外分发**
+- 本地打包：`./scripts/build_local.sh [--test|--no-install|--release]`；**每次改动后打包必须更新版本号**（未显式传参时脚本自动基于 `version.json` 递增修订号，如 `0.1.0` → `0.1.1`）
 - 工具链探测顺序：`DEVELOPER_DIR` → `/Applications/Xcode.app` → `~/Downloads/Xcode.app` → CLT + `SDKROOT=MacOSX26.5.sdk`（绕过 SwiftUIMacros），同一台机器固定一种工具链，勿清 `.build` 缓存
 
 ## 架构

@@ -8,14 +8,14 @@
 #   ./scripts/build_local.sh --test            # 打包前先跑全量测试
 #   ./scripts/build_local.sh --publish-library # 顺便同步 version.json 和 dmg 到资料库 updates/
 #   ./scripts/build_local.sh --release         # 打包后自动创建/更新 GitHub Release (v<VERSION>)
-#   ./scripts/build_local.sh 0.2.0             # 指定版本号（默认 0.1.0）
+#   ./scripts/build_local.sh 0.2.0             # 显式指定版本号（未指定时自动基于 version.json 递增修订号）
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="ShellPad"
 BUNDLE_ID="com.shellpad.app"
-VERSION="0.1.0"
+VERSION=""
 RUN_TESTS=0
 NO_INSTALL=0
 PUBLISH_LIBRARY=0
@@ -31,6 +31,21 @@ for arg in "$@"; do
     *) VERSION="$arg" ;;
   esac
 done
+
+# 未显式指定版本号时，自动读取 version.json 并递增修订号（如 0.1.0 -> 0.1.1）
+if [ -z "$VERSION" ]; then
+  if [ -f "$ROOT/version.json" ]; then
+    PREV_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/version.json" | head -n 1)"
+    if [ -n "$PREV_VERSION" ]; then
+      VERSION="$(echo "$PREV_VERSION" | awk -F. '{
+        if (NF >= 3) { printf "%s.%s.%d", $1, $2, $3 + 1 }
+        else if (NF == 2) { printf "%s.%s.1", $1, $2 }
+        else { printf "%s.0.1", $1 }
+      }')"
+    fi
+  fi
+  VERSION="${VERSION:-0.1.0}"
+fi
 BUILD="$(date +%Y%m%d%H%M)"
 
 echo "==> ShellPad $VERSION (build $BUILD) 本地打包"
