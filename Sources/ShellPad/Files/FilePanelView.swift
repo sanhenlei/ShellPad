@@ -5,6 +5,8 @@ import SwiftUI
 /// 本地文件面板：目录浏览 / 增删改 / 拖拽（移植自 ApexTerm SFTP 面板，后端换 FileManager）
 struct FilePanelView: View {
     private let backend = LocalFileBackend.shared
+    /// 路径变化回调（供宿主在切换停靠位置时保持当前浏览目录）
+    private let onPathChanged: ((String) -> Void)?
     /// 将路径发往当前激活终端执行 cd
     let onOpenInTerminal: (String) -> Void
 
@@ -38,12 +40,26 @@ struct FilePanelView: View {
         return .wide
     }
 
-    init(onOpenInTerminal: @escaping (String) -> Void) {
+    init(
+        initialPath: String? = nil,
+        onPathChanged: ((String) -> Void)? = nil,
+        onOpenInTerminal: @escaping (String) -> Void
+    ) {
+        self.onPathChanged = onPathChanged
         self.onOpenInTerminal = onOpenInTerminal
-        // 记住上次浏览路径，回退家目录
-        let last = ShellPadSettings.shared.filePanelLastPath
-        let home = NSHomeDirectory()
-        _path = State(initialValue: FileManager.default.fileExists(atPath: last) ? last : home)
+        let candidate = initialPath ?? ShellPadSettings.shared.filePanelLastPath
+        _path = State(initialValue: Self.resolveInitialPath(candidate))
+    }
+
+    /// 解析文件面板初始路径：目标存在且为目录时直接使用，否则回退至家目录
+    static func resolveInitialPath(_ preferred: String?, fallback: String = NSHomeDirectory()) -> String {
+        if let preferred, !preferred.isEmpty {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: preferred, isDirectory: &isDir), isDir.boolValue {
+                return preferred
+            }
+        }
+        return fallback
     }
 
     var body: some View {
@@ -431,6 +447,7 @@ struct FilePanelView: View {
     private func reload() {
         isLoading = true
         settings.filePanelLastPath = path
+        onPathChanged?(path)
         do {
             entries = try backend.listDirectory(atPath: path, includeHidden: showHidden)
             selectedPaths.removeAll()

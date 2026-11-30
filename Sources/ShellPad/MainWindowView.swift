@@ -11,6 +11,8 @@ struct MainWindowView: View {
     @ObservedObject private var settings = ShellPadSettings.shared
     @State private var showInspector = false
     @State private var showTunnels = false
+    /// 本次文件面板开启期间正在浏览的目录（切换停靠位置时保留，关闭面板后清空以便下次按当前终端目录打开）
+    @State private var filePanelSessionPath: String?
 
     private let commandRunner = LocalCommandRunner()
 
@@ -41,6 +43,11 @@ struct MainWindowView: View {
         }
         .onAppear {
             AppUpdater.shared.checkOnLaunchIfNeeded()
+        }
+        .onChange(of: settings.filePanelVisible) { _, visible in
+            if !visible {
+                filePanelSessionPath = nil
+            }
         }
         .alert("退出 ShellPad？", isPresented: $tabStore.showQuitConfirmation) {
             Button("退出程序", role: .destructive) {
@@ -99,7 +106,13 @@ struct MainWindowView: View {
     }
 
     private var filePanel: some View {
-        FilePanelView { path in
+        let terminalPath = tabStore.activeTab?.controller.resolvedWorkingDirectory ?? NSHomeDirectory()
+        return FilePanelView(
+            initialPath: filePanelSessionPath ?? terminalPath,
+            onPathChanged: { newPath in
+                filePanelSessionPath = newPath
+            }
+        ) { path in
             // 当前激活终端页签（或当前激活分屏窗格）执行 cd（Ctrl+U 清行由 insertCommand 处理）
             guard let controller = tabStore.activeTab?.controller else { return }
             let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"

@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import os
 import ShellPadCore
@@ -65,22 +66,74 @@ final class TerminalController: ObservableObject {
         }
     }
 
-    /// 解析当前有效工作目录（供复制会话或分屏继承，若无效或不存在则回退家目录）
+    /// 解析当前有效工作目录（供复制会话、分屏继承与文件面板同步；若无效或不存在则回退家目录）
     var resolvedWorkingDirectory: String {
-        let candidate = currentDirectory.flatMap { Self.cleanReportedPath($0) }
+        resolveWorkingDirectory(liveDirectory: liveProcessWorkingDirectory)
+    }
+
+    /// 根据实时进程目录与 shell 上报路径（OSC 7 / 窗口标题）解析最终工作目录
+    func resolveWorkingDirectory(liveDirectory: String?) -> String {
+        if remoteHost != nil {
+            return NSHomeDirectory()
+        }
+        let reported = currentDirectory.flatMap { Self.cleanReportedPath($0) }
             ?? Self.pathFromWindowTitle(shellTitle).map { raw in
                 if raw == "~" { return NSHomeDirectory() }
                 if raw.hasPrefix("~/") { return NSHomeDirectory() + raw.dropFirst(1) }
                 return raw
             }
-            ?? initialWorkingDirectory
-        if let dir = candidate {
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue {
-                return dir
+
+        let candidate: String?
+        if let liveDirectory {
+            if let reported,
+               Self.isExistingDirectory(reported),
+               URL(fileURLWithPath: reported).standardized.resolvingSymlinksInPath().path
+                == URL(fileURLWithPath: liveDirectory).standardized.resolvingSymlinksInPath().path {
+                // 逻辑路径与内核真实路径指向同一目录时优先保留逻辑路径（保留符号链接名称）
+                candidate = reported
+            } else {
+                candidate = liveDirectory
             }
+        } else {
+            candidate = reported ?? initialWorkingDirectory
+        }
+
+        if let dir = candidate, Self.isExistingDirectory(dir) {
+            return dir
         }
         return NSHomeDirectory()
+    }
+
+    /// 查询当前本地 shell 进程在内核中的实时工作目录（未配置 OSC 7 的 shell 也能准确同步）
+    var liveProcessWorkingDirectory: String? {
+        guard remoteHost == nil,
+              !shellExited,
+              let pid = terminalView?.process?.shellPid,
+              pid > 0 else {
+            return nil
+        }
+        return Self.processWorkingDirectory(pid: pid)
+    }
+
+    /// 通过 `PROC_PIDVNODEPATHINFO` 读取指定进程的当前工作目录
+    nonisolated static func processWorkingDirectory(pid: pid_t) -> String? {
+        guard pid > 0 else { return nil }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.stride)
+        let bytesRead = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size)
+        guard bytesRead == size else { return nil }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { rawBuffer -> String? in
+            let bytes = rawBuffer.prefix(while: { $0 != 0 })
+            guard !bytes.isEmpty else { return nil }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        guard let path, path.hasPrefix("/") else { return nil }
+        return path
+    }
+
+    private static func isExistingDirectory(_ path: String) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
     }
 
     // MARK: - 外观应用
