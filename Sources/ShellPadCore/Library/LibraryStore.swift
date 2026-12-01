@@ -74,11 +74,16 @@ public final class LibraryStore: ObservableObject {
     /// 命令/笔记首行预览缓存（避免 UI 行渲染时频繁同步读盘）
     private var previewCache: [URL: String] = [:]
 
-    /// App singleton init: restores the previously configured workdir, if any.
+    /// App singleton init: restores the previously configured workdir asynchronously
+    /// so OneDrive / iCloud FileProvider I/O never blocks window presentation on launch.
     public init() {
         let path = ShellPadSettings.shared.libraryWorkdirPath
         guard !path.isEmpty else { return }
-        try? configure(workdir: URL(fileURLWithPath: path, isDirectory: true), persist: false)
+        let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        self.workdirURL = url
+        Task { @MainActor [weak self] in
+            await self?.configureAndScanAsync(workdir: url)
+        }
     }
 
     /// Init for tests and previews with an explicit workdir. Settings are never touched.
@@ -121,6 +126,35 @@ public final class LibraryStore: ObservableObject {
     }
 
     // MARK: - Scanning
+
+    /// 异步创建目录并在后台线程扫描资料库（避免云盘同步目录阻塞启动首帧）
+    private func configureAndScanAsync(workdir: URL) async {
+        let result = await Task.detached(priority: .userInitiated) { () -> (commands: [LibraryFile], notes: [LibraryFile], commandGroups: [String], noteGroups: [String], previews: [URL: String])? in
+            let fm = FileManager.default
+            for kind in [LibraryFileKind.command, .note] {
+                try? fm.createDirectory(
+                    at: workdir.appendingPathComponent(kind.directoryName, isDirectory: true),
+                    withIntermediateDirectories: true)
+            }
+            let cmds = Self.scanFiles(kind: .command, in: workdir)
+            let nts = Self.scanFiles(kind: .note, in: workdir)
+            let cmdGroups = Self.scanGroups(in: Self.rootDirectory(kind: .command, workdir: workdir))
+            let ntGroups = Self.scanGroups(in: Self.rootDirectory(kind: .note, workdir: workdir))
+            var previews: [URL: String] = [:]
+            previews.reserveCapacity(cmds.count + nts.count)
+            for file in cmds { previews[file.url] = Self.extractPreview(for: file) }
+            for file in nts { previews[file.url] = Self.extractPreview(for: file) }
+            return (cmds, nts, cmdGroups, ntGroups, previews)
+        }.value
+
+        guard let result, workdirURL == workdir else { return }
+        commands = result.commands
+        notes = result.notes
+        commandGroups = result.commandGroups
+        noteGroups = result.noteGroups
+        previewCache = result.previews
+        startWatching()
+    }
 
     /// Reloads files and groups from disk. Cheap by design: two flat directory levels.
     public func rescan() {

@@ -106,11 +106,10 @@ public final class SSHTunnelManager: ObservableObject {
         self.baseReconnectDelaySeconds = max(0.01, baseReconnectDelaySeconds)
         self.maxReconnectDelaySeconds = max(self.baseReconnectDelaySeconds, maxReconnectDelaySeconds)
 
-        try? fileManager.createDirectory(at: self.storageDirectoryURL, withIntermediateDirectories: true)
-        reloadFromDisk(forceOverwrite: true)
-        startWatchingDirectory()
-
         if tracksLibraryWorkdir {
+            Task { @MainActor [weak self] in
+                await self?.initialLoadAsync()
+            }
             libraryCancellable = LibraryStore.shared.$workdirURL
                 .dropFirst()
                 .sink { [weak self] newWorkdir in
@@ -118,7 +117,28 @@ public final class SSHTunnelManager: ObservableObject {
                         self?.handleLibraryWorkdirChange(newWorkdir)
                     }
                 }
+        } else {
+            try? fileManager.createDirectory(at: self.storageDirectoryURL, withIntermediateDirectories: true)
+            reloadFromDisk(forceOverwrite: true)
+            startWatchingDirectory()
         }
+    }
+
+    private func initialLoadAsync() async {
+        let dir = storageDirectoryURL
+        let hostsURL = hostsFileURL
+        let tunnelsURL = tunnelsFileURL
+        let loaded = await Task.detached(priority: .userInitiated) { () -> ([TunnelHostProfile], [SSHTunnel]) in
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let h = (try? Data(contentsOf: hostsURL)).flatMap { try? JSONDecoder().decode([TunnelHostProfile].self, from: $0) } ?? []
+            let t = (try? Data(contentsOf: tunnelsURL)).flatMap { try? JSONDecoder().decode([SSHTunnel].self, from: $0) } ?? []
+            return (h, t)
+        }.value
+
+        guard storageDirectoryURL == dir else { return }
+        if hosts.isEmpty && !loaded.0.isEmpty { hosts = loaded.0 }
+        if tunnels.isEmpty && !loaded.1.isEmpty { tunnels = loaded.1 }
+        startWatchingDirectory()
     }
 
     deinit {
