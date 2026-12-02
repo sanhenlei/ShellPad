@@ -127,32 +127,29 @@ public final class LibraryStore: ObservableObject {
 
     // MARK: - Scanning
 
-    /// 异步创建目录并在后台线程扫描资料库（避免云盘同步目录阻塞启动首帧）
+    /// 异步创建目录并在后台线程扫描资料库（仅遍历目录树，不预读文件内容，避免云盘占位文件阻塞）
     private func configureAndScanAsync(workdir: URL) async {
-        let result = await Task.detached(priority: .userInitiated) { () -> (commands: [LibraryFile], notes: [LibraryFile], commandGroups: [String], noteGroups: [String], previews: [URL: String])? in
-            let fm = FileManager.default
-            for kind in [LibraryFileKind.command, .note] {
-                try? fm.createDirectory(
-                    at: workdir.appendingPathComponent(kind.directoryName, isDirectory: true),
-                    withIntermediateDirectories: true)
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<(commands: [LibraryFile], notes: [LibraryFile], commandGroups: [String], noteGroups: [String]), Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let fm = FileManager.default
+                for kind in [LibraryFileKind.command, .note] {
+                    try? fm.createDirectory(
+                        at: workdir.appendingPathComponent(kind.directoryName, isDirectory: true),
+                        withIntermediateDirectories: true)
+                }
+                let cmds = Self.scanFiles(kind: .command, in: workdir)
+                let nts = Self.scanFiles(kind: .note, in: workdir)
+                let cmdGroups = Self.scanGroups(in: Self.rootDirectory(kind: .command, workdir: workdir))
+                let ntGroups = Self.scanGroups(in: Self.rootDirectory(kind: .note, workdir: workdir))
+                continuation.resume(returning: (cmds, nts, cmdGroups, ntGroups))
             }
-            let cmds = Self.scanFiles(kind: .command, in: workdir)
-            let nts = Self.scanFiles(kind: .note, in: workdir)
-            let cmdGroups = Self.scanGroups(in: Self.rootDirectory(kind: .command, workdir: workdir))
-            let ntGroups = Self.scanGroups(in: Self.rootDirectory(kind: .note, workdir: workdir))
-            var previews: [URL: String] = [:]
-            previews.reserveCapacity(cmds.count + nts.count)
-            for file in cmds { previews[file.url] = Self.extractPreview(for: file) }
-            for file in nts { previews[file.url] = Self.extractPreview(for: file) }
-            return (cmds, nts, cmdGroups, ntGroups, previews)
-        }.value
+        }
 
-        guard let result, workdirURL == workdir else { return }
+        guard workdirURL == workdir else { return }
         commands = result.commands
         notes = result.notes
         commandGroups = result.commandGroups
         noteGroups = result.noteGroups
-        previewCache = result.previews
         startWatching()
     }
 
@@ -163,41 +160,34 @@ public final class LibraryStore: ObservableObject {
         notes = Self.scanFiles(kind: .note, in: workdir)
         commandGroups = Self.scanGroups(in: Self.rootDirectory(kind: .command, workdir: workdir))
         noteGroups = Self.scanGroups(in: Self.rootDirectory(kind: .note, workdir: workdir))
-        rebuildPreviewCache()
         startWatching()
     }
 
-    /// 获取文件的单行预览摘要（命中内存缓存，未命中则懒加载缓存）
+    /// 获取文件的单行预览摘要（纯内存查表；未命中时返回标题并在后台懒加载，绝不阻塞主线程）
     public func previewText(for file: LibraryFile) -> String {
         if let cached = previewCache[file.url] {
             return cached
         }
-        let computed = Self.extractPreview(for: file)
-        previewCache[file.url] = computed
-        return computed
+        return file.title
     }
 
-    private func rebuildPreviewCache() {
-        var next: [URL: String] = [:]
-        next.reserveCapacity(commands.count + notes.count)
-        for file in commands {
-            next[file.url] = Self.extractPreview(for: file)
-        }
-        for file in notes {
-            next[file.url] = Self.extractPreview(for: file)
-        }
-        previewCache = next
-    }
-
-    nonisolated private static func extractPreview(for file: LibraryFile) -> String {
-        guard let raw = try? String(contentsOf: file.url, encoding: .utf8) else {
-            return file.title
-        }
+    nonisolated private static func extractPreview(fromContent raw: String, fallbackTitle: String) -> String {
         let first = raw
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty }
-        return first ?? file.title
+        return first ?? fallbackTitle
+    }
+
+    nonisolated private static func extractPreview(for file: LibraryFile) -> String {
+        var st = stat()
+        if lstat(file.url.path, &st) == 0, (st.st_flags & UInt32(SF_DATALESS)) != 0 {
+            return file.title
+        }
+        guard let raw = try? String(contentsOf: file.url, encoding: .utf8) else {
+            return file.title
+        }
+        return extractPreview(fromContent: raw, fallbackTitle: file.title)
     }
 
     nonisolated static func rootDirectory(kind: LibraryFileKind, workdir: URL) -> URL {
@@ -266,8 +256,10 @@ public final class LibraryStore: ObservableObject {
         }
         let target = Self.uniqueURL(title: rawTitle, kind: kind, group: group, workdir: workdir)
         try Data(content.utf8).write(to: target, options: .atomic)
+        let title = Self.title(of: target)
+        previewCache[target] = Self.extractPreview(fromContent: content, fallbackTitle: title)
         rescan()
-        return LibraryFile(url: target, kind: kind, title: Self.title(of: target), group: group)
+        return LibraryFile(url: target, kind: kind, title: title, group: group)
     }
 
     public func read(_ file: LibraryFile) throws -> String {
@@ -283,7 +275,7 @@ public final class LibraryStore: ObservableObject {
             throw LibraryStoreError.fileNotFound(file.url)
         }
         try Data(content.utf8).write(to: file.url, options: .atomic)
-        previewCache[file.url] = Self.extractPreview(for: file)
+        previewCache[file.url] = Self.extractPreview(fromContent: content, fallbackTitle: file.title)
     }
 
     /// Renames the file so its filename-title stays in sync. Returns the updated entry.
