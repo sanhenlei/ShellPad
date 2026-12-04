@@ -62,6 +62,8 @@ final class UpdateTests: XCTestCase {
             parentPID: 12345
         )
         XCTAssertTrue(script.contains("PID=12345"))
+        XCTAssertTrue(script.contains("kill -TERM \"$PID\""))
+        XCTAssertTrue(script.contains("kill -KILL \"$PID\""))
         XCTAssertTrue(script.contains("xattr -cr \"$STAGE\""))
         XCTAssertTrue(script.contains("hdiutil detach \"$MOUNT\""))
         XCTAssertTrue(script.contains("open -n \"$TARGET\""))

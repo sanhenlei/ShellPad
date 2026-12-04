@@ -104,17 +104,20 @@ final class AppUpdater: ObservableObject {
             tempDMGURL = dmgURL
 
             state = .installing
-            try UpdateInstaller.verifyChecksum(of: dmgURL, expectedSHA256: manifest.sha256)
-            let mounted = try UpdateInstaller.mountDMGAndLocateApp(dmgURL: dmgURL)
+            let (mounted, targetURL): ((mountPoint: URL, appURL: URL), URL) = try await Task.detached(priority: .userInitiated) {
+                try UpdateInstaller.verifyChecksum(of: dmgURL, expectedSHA256: manifest.sha256)
+                let mounted = try UpdateInstaller.mountDMGAndLocateApp(dmgURL: dmgURL)
 
-            let targetURL: URL
-            let currentBundle = Bundle.main.bundleURL
-            if currentBundle.path.hasSuffix(".app"),
-               FileManager.default.isWritableFile(atPath: currentBundle.deletingLastPathComponent().path) {
-                targetURL = currentBundle
-            } else {
-                targetURL = URL(fileURLWithPath: "/Applications/\(AppInfo.name).app", isDirectory: true)
-            }
+                let targetURL: URL
+                let currentBundle = Bundle.main.bundleURL
+                if currentBundle.path.hasSuffix(".app"),
+                   FileManager.default.isWritableFile(atPath: currentBundle.deletingLastPathComponent().path) {
+                    targetURL = currentBundle
+                } else {
+                    targetURL = URL(fileURLWithPath: "/Applications/\(AppInfo.name).app", isDirectory: true)
+                }
+                return (mounted, targetURL)
+            }.value
 
             try UpdateInstaller.launchDetachedInstaller(
                 sourceAppURL: mounted.appURL,
@@ -123,17 +126,35 @@ final class AppUpdater: ObservableObject {
                 dmgURL: dmgURL
             )
 
-            // 清理所有后台进程和终端会话后退出，交由脱机脚本替换并拉起新版本
-            SSHTunnelManager.shared.stopAll()
-            for tab in TerminalTabStore.shared.tabs {
-                tab.shutdownAllSessions()
-            }
-            NSApp.terminate(nil)
+            prepareAndTerminateForUpdate()
         } catch {
             if let tempDMGURL {
                 try? FileManager.default.removeItem(at: tempDMGURL)
             }
             state = .error(error.localizedDescription)
+        }
+    }
+
+    /// 退出前先收起更新弹窗与所有窗口，避免 modal sheet 阻塞 NSApp.terminate(nil)，并在短超时后兜底退出
+    private func prepareAndTerminateForUpdate() {
+        isSheetPresented = false
+        for window in NSApp.windows {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet)
+            }
+            window.orderOut(nil)
+        }
+
+        SSHTunnelManager.shared.stopAll()
+        for tab in TerminalTabStore.shared.tabs {
+            tab.shutdownAllSessions()
+        }
+
+        DispatchQueue.main.async {
+            NSApp.terminate(nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            exit(0)
         }
     }
 

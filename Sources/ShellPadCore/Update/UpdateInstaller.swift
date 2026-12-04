@@ -135,6 +135,18 @@ public enum UpdateInstaller {
           sleep 0.25
           i=$((i + 1))
         done
+        if kill -0 "$PID" 2>/dev/null; then
+          kill -TERM "$PID" 2>/dev/null || true
+          j=0
+          while kill -0 "$PID" 2>/dev/null && [ "$j" -lt 6 ]; do
+            sleep 0.25
+            j=$((j + 1))
+          done
+          if kill -0 "$PID" 2>/dev/null; then
+            kill -KILL "$PID" 2>/dev/null || true
+            sleep 0.25
+          fi
+        fi
 
         TARGET=\(qTarget)
         BACKUP=\(qBackup)

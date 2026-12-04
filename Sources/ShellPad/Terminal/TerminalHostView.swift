@@ -1,11 +1,21 @@
 import AppKit
+import Carbon.HIToolbox
 import ShellPadCore
 import SwiftTerm
 import SwiftUI
 
-/// 支持鼠标点击激活通知的本地终端视图子类（用于分屏窗格焦点联动；SwiftTerm 的 becomeFirstResponder 声明为 public 而非 open，故通过 mouseDown 与 rightMouseDown 捕获点击激活）
+/// 支持鼠标点击激活通知及 macOS Command 行编辑快捷键的本地终端视图子类
+/// （用于分屏窗格焦点联动；SwiftTerm 的 becomeFirstResponder / keyDown 均声明为 public 而非 open，
+/// 故鼠标激活走 mouseDown/rightMouseDown，Command 快捷键通过局部 NSEvent monitor 拦截）
 final class FocusAwareTerminalView: LocalProcessTerminalView {
     var onActivate: (() -> Void)?
+    nonisolated(unsafe) private var keyMonitor: Any?
+
+    deinit {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+    }
 
     override func mouseDown(with event: NSEvent) {
         onActivate?()
@@ -15,6 +25,53 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
     override func rightMouseDown(with event: NSEvent) {
         onActivate?()
         super.rightMouseDown(with: event)
+    }
+
+    /// 安装局部按键监听：仅当当前终端视图为 keyWindow 的 firstResponder 时拦截纯 Command 行编辑快捷键
+    func installKeyMonitorIfNeeded() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  let window = self.window,
+                  window.isKeyWindow,
+                  event.window === window,
+                  window.firstResponder === self,
+                  let bytes = Self.commandShortcutBytes(
+                      keyCode: event.keyCode,
+                      modifiers: event.modifierFlags,
+                      hasMarkedText: self.hasMarkedText()
+                  ) else {
+                return event
+            }
+            if NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
+                return event
+            }
+            self.send(bytes)
+            return nil
+        }
+    }
+
+    /// SwiftTerm 默认丢弃 Command+方向键且未处理 deleteToBeginningOfLine，
+    /// 这里将纯 Command 行编辑快捷键映射为通用 readline/zsh 控制字节（Ctrl+A/E/U）。
+    static func commandShortcutBytes(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        hasMarkedText: Bool
+    ) -> [UInt8]? {
+        guard !hasMarkedText,
+              modifiers.intersection([.shift, .control, .option, .command]) == .command else {
+            return nil
+        }
+        switch Int(keyCode) {
+        case kVK_LeftArrow:
+            return [0x01] // Ctrl+A: 行首
+        case kVK_RightArrow:
+            return [0x05] // Ctrl+E: 行尾
+        case kVK_Delete:
+            return [0x15] // Ctrl+U: 删除至行首
+        default:
+            return nil
+        }
     }
 }
 
@@ -46,6 +103,7 @@ struct TerminalHostView: NSViewRepresentable {
                 focusView.onActivate = { [weak controller] in
                     controller?.onActivated?()
                 }
+                focusView.installKeyMonitorIfNeeded()
             }
             controller.applyColors(to: existing)
             return existing
@@ -58,6 +116,7 @@ struct TerminalHostView: NSViewRepresentable {
         view.onActivate = { [weak controller] in
             controller?.onActivated?()
         }
+        view.installKeyMonitorIfNeeded()
         view.processDelegate = context.coordinator
         controller.attach(view)
         return view
