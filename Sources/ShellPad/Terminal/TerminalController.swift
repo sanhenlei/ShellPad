@@ -339,6 +339,14 @@ final class TerminalController: ObservableObject {
         terminalView?.send(txt: text)
     }
 
+    /// 将输入焦点（第一响应者）切回终端视图
+    func focusTerminal() {
+        guard let view = terminalView, let window = view.window else { return }
+        if window.firstResponder !== view {
+            window.makeFirstResponder(view)
+        }
+    }
+
     /// 注入命令：Ctrl+U（\\u{15}）清掉半输入行。
     /// shell 开启括号粘贴模式（zsh/bash5 默认开启）时用 ESC[200~…ESC[201~ 包裹：
     /// 多行命令整体进入编辑缓冲（换行不触发执行），一次回车由 shell 完整解析，
@@ -346,6 +354,13 @@ final class TerminalController: ObservableObject {
     func insertCommand(_ command: String, executeNow: Bool) {
         let bracketed = terminalView?.terminalStateSnapshot().bracketedPasteMode ?? false
         send(text: Self.insertionPayload(command: command, executeNow: executeNow, bracketedPaste: bracketed))
+        focusTerminal()
+        // 若刚从变量输入 sheet 关闭触发，延迟一帧确保 sheet 收起后焦点不被窗口抢走
+        if terminalView?.window?.attachedSheet != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.focusTerminal()
+            }
+        }
     }
 
     static func insertionPayload(command: String, executeNow: Bool, bracketedPaste: Bool) -> String {
