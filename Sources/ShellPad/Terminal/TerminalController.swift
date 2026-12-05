@@ -9,10 +9,22 @@ import SwiftTerm
 /// 供侧栏命令注入、重开 shell、窗口标题联动及远程 SSH 会话使用。
 @MainActor
 final class TerminalController: ObservableObject {
+    /// 远程 SSH 连接与重连状态（本地终端始终为 `.connected`）
+    enum RemoteConnectionState: Equatable {
+        case connected
+        case reconnecting(attempt: Int, maxAttempts: Int, secondsRemaining: Int, exitCode: Int32?)
+        case disconnected(exitCode: Int32?, autoReconnectExhausted: Bool)
+        case dismissed
+    }
+
+    static let maxAutoReconnectAttempts = 5
+
     /// 当前 shell 标题（由 OSC 0/2 转义序列更新，如 "user@host — zsh"）
     @Published var shellTitle: String = "shell"
     /// shell 是否已退出
     @Published var shellExited = false
+    /// 远程连接状态（用于显示断连/重连提示条）
+    @Published private(set) var remoteConnectionState: RemoteConnectionState = .connected
     /// 当前工作目录（OSC 7，需要 shell 集成支持，可能为 nil）
     @Published var currentDirectory: String?
 
@@ -40,6 +52,15 @@ final class TerminalController: ObservableObject {
     /// 临时 askpass 脚本路径（线程安全包装，确保 deinit / 退出时可无警告清理）
     private let askPassCleanup = OSAllocatedUnfairLock<String?>(initialState: nil)
 
+    /// 当前已完成的自动重连次数
+    private var reconnectAttempt = 0
+    /// 是否由用户/应用主动关闭会话（主动关闭不触发重连）
+    private var isShuttingDown = false
+    /// 上次用户键盘或命令注入的时间（用于空闲 NUL 心跳防重）
+    private var lastUserInputDate = Date()
+    nonisolated(unsafe) private var reconnectTimer: Timer?
+    nonisolated(unsafe) private var antiIdleTimer: Timer?
+
     /// 用户默认登录 shell（$SHELL），回退 /bin/zsh
     static let defaultShell: String = {
         ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
@@ -56,6 +77,8 @@ final class TerminalController: ObservableObject {
     }
 
     deinit {
+        reconnectTimer?.invalidate()
+        antiIdleTimer?.invalidate()
         let path = askPassCleanup.withLock { current -> String? in
             let p = current
             current = nil
@@ -199,6 +222,9 @@ final class TerminalController: ObservableObject {
 
     // MARK: - 生命周期
 
+    /// 当前会话启动时间（用于判断是否为稳定连接后的断连，从而重置重试计数）
+    private var sessionStartDate = Date()
+
     func attach(_ view: LocalProcessTerminalView) {
         terminalView = view
         startShell(in: view)
@@ -206,7 +232,12 @@ final class TerminalController: ObservableObject {
     }
 
     private func startShell(in view: LocalProcessTerminalView) {
+        stopTimers()
+        isShuttingDown = false
         shellExited = false
+        remoteConnectionState = .connected
+        sessionStartDate = Date()
+        lastUserInputDate = Date()
         cleanupAskPass()
 
         if let remoteHost {
@@ -238,6 +269,7 @@ final class TerminalController: ObservableObject {
                 execName: "ssh",
                 currentDirectory: NSHomeDirectory()
             )
+            startAntiIdleTimerIfNeeded()
             return
         }
 
@@ -277,10 +309,161 @@ final class TerminalController: ObservableObject {
 
     /// 关闭会话（关闭标签页或分屏窗格时调用）：终止 shell 并释放视图
     func shutdownSession() {
+        isShuttingDown = true
+        stopTimers()
         appliedAppearanceKey = nil
         cleanupAskPass()
         terminalView?.terminate()
         terminalView = nil
+    }
+
+    // MARK: - 远程 SSH 重连与防空闲保活
+
+    /// 记录用户键盘/命令输入时间，重置防空闲心跳计时器
+    func markUserInput() {
+        lastUserInputDate = Date()
+    }
+
+    /// 进程退出处理（由 Coordinator 调用）
+    func handleProcessTerminated(exitCode: Int32?) {
+        shellExited = true
+        cleanupAskPass()
+        antiIdleTimer?.invalidate()
+        antiIdleTimer = nil
+
+        guard !isShuttingDown, isRemote else { return }
+
+        if Date().timeIntervalSince(sessionStartDate) >= 15 {
+            reconnectAttempt = 0
+        }
+        if Self.shouldAutoReconnect(isRemote: isRemote, exitCode: exitCode) {
+            scheduleAutoReconnect(exitCode: exitCode)
+        } else {
+            remoteConnectionState = .disconnected(exitCode: exitCode, autoReconnectExhausted: false)
+        }
+    }
+
+    /// 进程启动失败处理（由 Coordinator 调用）
+    func handleProcessFailedToStart() {
+        shellTitle = "启动失败"
+        shellExited = true
+        cleanupAskPass()
+        antiIdleTimer?.invalidate()
+        antiIdleTimer = nil
+
+        guard !isShuttingDown, isRemote else { return }
+        scheduleAutoReconnect(exitCode: nil)
+    }
+
+    /// 立即手动重连（重置自动重连次数）
+    func reconnectNow() {
+        stopTimers()
+        reconnectAttempt = 0
+        restartShell()
+    }
+
+    /// 取消自动重连，保留手动重连入口
+    func cancelReconnect() {
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+        if case .reconnecting(_, _, _, let exitCode) = remoteConnectionState {
+            remoteConnectionState = .disconnected(exitCode: exitCode, autoReconnectExhausted: false)
+        }
+    }
+
+    /// 关闭断连提示条
+    func dismissDisconnectBanner() {
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+        remoteConnectionState = .dismissed
+    }
+
+    /// 判断是否应自动重连：仅远程 SSH 会话且非主动正常退出（exitCode != 0）才自动重连
+    static func shouldAutoReconnect(isRemote: Bool, exitCode: Int32?) -> Bool {
+        guard isRemote else { return false }
+        return exitCode != 0
+    }
+
+    /// 计算第 N 次（从 1 开始）重连前的退避等待秒数
+    static func reconnectDelaySeconds(forAttempt attempt: Int) -> Int {
+        switch attempt {
+        case ...1: return 2
+        case 2: return 4
+        case 3: return 8
+        default: return 15
+        }
+    }
+
+    private func scheduleAutoReconnect(exitCode: Int32?) {
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+
+        let nextAttempt = reconnectAttempt + 1
+        guard nextAttempt <= Self.maxAutoReconnectAttempts else {
+            remoteConnectionState = .disconnected(exitCode: exitCode, autoReconnectExhausted: true)
+            return
+        }
+
+        reconnectAttempt = nextAttempt
+        var remaining = Self.reconnectDelaySeconds(forAttempt: nextAttempt)
+        remoteConnectionState = .reconnecting(
+            attempt: nextAttempt,
+            maxAttempts: Self.maxAutoReconnectAttempts,
+            secondsRemaining: remaining,
+            exitCode: exitCode
+        )
+
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isShuttingDown else {
+                    timer.invalidate()
+                    return
+                }
+                remaining -= 1
+                if remaining <= 0 {
+                    timer.invalidate()
+                    self.reconnectTimer = nil
+                    self.restartShell()
+                } else {
+                    self.remoteConnectionState = .reconnecting(
+                        attempt: nextAttempt,
+                        maxAttempts: Self.maxAutoReconnectAttempts,
+                        secondsRemaining: remaining,
+                        exitCode: exitCode
+                    )
+                }
+            }
+        }
+    }
+
+    private func startAntiIdleTimerIfNeeded() {
+        antiIdleTimer?.invalidate()
+        antiIdleTimer = nil
+        guard isRemote else { return }
+
+        antiIdleTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] timer in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isShuttingDown, !self.shellExited, self.isRemote else {
+                    timer.invalidate()
+                    return
+                }
+                let settings = ShellPadSettings.shared
+                guard settings.sshAntiIdleEnabled, let view = self.terminalView else { return }
+                let interval = TimeInterval(settings.sshAntiIdleIntervalSeconds)
+                guard Date().timeIntervalSince(self.lastUserInputDate) >= interval else { return }
+
+                // 仅发送单个 NUL 字节，不会输入可见字符，也不会提交未回车的命令
+                view.send([0x00])
+                self.lastUserInputDate = Date()
+            }
+        }
+    }
+
+    private func stopTimers() {
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+        antiIdleTimer?.invalidate()
+        antiIdleTimer = nil
     }
 
     // MARK: - 标签页显示名
@@ -352,6 +535,7 @@ final class TerminalController: ObservableObject {
     /// 多行命令整体进入编辑缓冲（换行不触发执行），一次回车由 shell 完整解析，
     /// for 循环等跨行语法正确；未开启时退回逐字符注入（行为与旧版一致）。
     func insertCommand(_ command: String, executeNow: Bool) {
+        markUserInput()
         let bracketed = terminalView?.terminalStateSnapshot().bracketedPasteMode ?? false
         send(text: Self.insertionPayload(command: command, executeNow: executeNow, bracketedPaste: bracketed))
         focusTerminal()

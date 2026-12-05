@@ -338,8 +338,7 @@ private struct TerminalTabContentView: View {
                 }
             }
         } else {
-            TerminalHostView(controller: tab.primaryController)
-                .id(tab.primaryController.sessionID)
+            TerminalPaneContent(controller: tab.primaryController)
         }
     }
 
@@ -355,8 +354,7 @@ private struct TerminalTabContentView: View {
                     tab.closeSplitPane(isPrimary: isPrimary)
                 }
             )
-            TerminalHostView(controller: controller)
-                .id(controller.sessionID)
+            TerminalPaneContent(controller: controller)
         }
         .frame(minWidth: 160, minHeight: 100)
         .overlay {
@@ -364,6 +362,107 @@ private struct TerminalTabContentView: View {
                 .stroke(isFocused ? PadStyle.accent.opacity(0.55) : Color.clear, lineWidth: 1.5)
                 .allowsHitTesting(false)
         }
+    }
+}
+
+/// 单个终端窗格内容：在远程 SSH 断连或重连倒计时期间，于顶部展示操作提示条
+private struct TerminalPaneContent: View {
+    @ObservedObject var controller: TerminalController
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if controller.isRemote {
+                RemoteDisconnectBannerView(controller: controller)
+            }
+            TerminalHostView(controller: controller)
+                .id(controller.sessionID)
+        }
+    }
+}
+
+private struct RemoteDisconnectBannerView: View {
+    @ObservedObject var controller: TerminalController
+
+    var body: some View {
+        switch controller.remoteConnectionState {
+        case .connected, .dismissed:
+            EmptyView()
+
+        case .reconnecting(let attempt, let maxAttempts, let secondsRemaining, let exitCode):
+            bannerContainer(accent: PadStyle.warning) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+                Text(reconnectingMessage(attempt: attempt, maxAttempts: maxAttempts, seconds: secondsRemaining, exitCode: exitCode))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(PadStyle.primary)
+                    .lineLimit(1)
+                Spacer()
+                Button("立即重连") {
+                    controller.reconnectNow()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button("取消") {
+                    controller.cancelReconnect()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+        case .disconnected(let exitCode, let exhausted):
+            bannerContainer(accent: (exitCode == 0) ? PadStyle.secondary : PadStyle.error) {
+                Image(systemName: (exitCode == 0) ? "info.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle((exitCode == 0) ? PadStyle.secondary : PadStyle.error)
+                Text(disconnectedMessage(exitCode: exitCode, exhausted: exhausted))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(PadStyle.primary)
+                    .lineLimit(1)
+                Spacer()
+                Button("重新连接") {
+                    controller.reconnectNow()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button("关闭") {
+                    controller.dismissDisconnectBanner()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bannerContainer<Content: View>(accent: Color, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            content()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(accent.opacity(0.10))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func reconnectingMessage(attempt: Int, maxAttempts: Int, seconds: Int, exitCode: Int32?) -> String {
+        let reason = exitCode.map { "连接已断开 (exit \($0))" } ?? "连接已断开"
+        return "\(reason)，\(seconds) 秒后自动重连（第 \(attempt)/\(maxAttempts) 次）…"
+    }
+
+    private func disconnectedMessage(exitCode: Int32?, exhausted: Bool) -> String {
+        if exitCode == 0 {
+            return "远程 SSH 会话已正常退出"
+        }
+        if exhausted {
+            return "自动重连已达上限（\(TerminalController.maxAutoReconnectAttempts) 次），请检查网络或认证配置"
+        }
+        if let exitCode {
+            return "远程 SSH 连接已断开 (exit \(exitCode))"
+        }
+        return "远程 SSH 连接已断开"
     }
 }
 

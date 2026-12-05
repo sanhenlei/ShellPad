@@ -63,6 +63,23 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+
+                Section("远程 SSH 保活") {
+                    Toggle("防 Shell 空闲超时（发送空字节）", isOn: $settings.sshAntiIdleEnabled)
+                    if settings.sshAntiIdleEnabled {
+                        Picker("空闲发送间隔", selection: $settings.sshAntiIdleIntervalSeconds) {
+                            Text("15 秒").tag(15)
+                            Text("30 秒").tag(30)
+                            Text("45 秒").tag(45)
+                            Text("60 秒").tag(60)
+                            Text("90 秒").tag(90)
+                            Text("120 秒").tag(120)
+                        }
+                    }
+                    Text("无键盘操作超过间隔时向远端发送 NUL 空字节（0x00），避免远端 Shell TMOUT 自动断开，且不会发出未输入的命令。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .formStyle(.grouped)
             .tabItem { Label("终端", systemImage: "terminal") }

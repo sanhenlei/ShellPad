@@ -9,6 +9,7 @@ import SwiftUI
 /// 故鼠标激活走 mouseDown/rightMouseDown，Command 快捷键通过局部 NSEvent monitor 拦截）
 final class FocusAwareTerminalView: LocalProcessTerminalView {
     var onActivate: (() -> Void)?
+    var onUserInput: (() -> Void)?
     nonisolated(unsafe) private var keyMonitor: Any?
 
     deinit {
@@ -35,12 +36,15 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
                   let window = self.window,
                   window.isKeyWindow,
                   event.window === window,
-                  window.firstResponder === self,
-                  let bytes = Self.commandShortcutBytes(
-                      keyCode: event.keyCode,
-                      modifiers: event.modifierFlags,
-                      hasMarkedText: self.hasMarkedText()
-                  ) else {
+                  window.firstResponder === self else {
+                return event
+            }
+            self.onUserInput?()
+            guard let bytes = Self.commandShortcutBytes(
+                keyCode: event.keyCode,
+                modifiers: event.modifierFlags,
+                hasMarkedText: self.hasMarkedText()
+            ) else {
                 return event
             }
             if NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
@@ -103,6 +107,9 @@ struct TerminalHostView: NSViewRepresentable {
                 focusView.onActivate = { [weak controller] in
                     controller?.onActivated?()
                 }
+                focusView.onUserInput = { [weak controller] in
+                    controller?.markUserInput()
+                }
                 focusView.installKeyMonitorIfNeeded()
             }
             controller.applyColors(to: existing)
@@ -115,6 +122,9 @@ struct TerminalHostView: NSViewRepresentable {
         }())
         view.onActivate = { [weak controller] in
             controller?.onActivated?()
+        }
+        view.onUserInput = { [weak controller] in
+            controller?.markUserInput()
         }
         view.installKeyMonitorIfNeeded()
         view.processDelegate = context.coordinator
@@ -155,14 +165,11 @@ struct TerminalHostView: NSViewRepresentable {
         }
 
         func processTerminated(source: TerminalView, exitCode: Int32?) {
-            controller.shellExited = true
-            controller.cleanupAskPass()
+            controller.handleProcessTerminated(exitCode: exitCode)
         }
 
         func processFailedToStart(source: TerminalView, error: LocalProcessError) {
-            controller.shellTitle = "启动失败"
-            controller.shellExited = true
-            controller.cleanupAskPass()
+            controller.handleProcessFailedToStart()
         }
     }
 }

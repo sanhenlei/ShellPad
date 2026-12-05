@@ -18,6 +18,8 @@ public final class ShellPadSettings: ObservableObject {
         static let sidebarWidth = "shellpad.sidebar.width"
         static let autoCheckUpdates = "shellpad.update.autoCheck"
         static let updateLastCheckTimestamp = "shellpad.update.lastCheckTimestamp"
+        static let sshAntiIdleEnabled = "shellpad.ssh.antiIdleEnabled"
+        static let sshAntiIdleIntervalSeconds = "shellpad.ssh.antiIdleIntervalSeconds"
     }
 
     private let defaults: UserDefaults
@@ -100,6 +102,22 @@ public final class ShellPadSettings: ObservableObject {
         didSet { defaults.set(updateLastCheckTimestamp, forKey: Keys.updateLastCheckTimestamp) }
     }
 
+    /// 远程 SSH 防空闲断开（定期发送空字节 NUL，避免远端 Shell TMOUT 断连）
+    @Published public var sshAntiIdleEnabled: Bool {
+        didSet { defaults.set(sshAntiIdleEnabled, forKey: Keys.sshAntiIdleEnabled) }
+    }
+
+    /// 远程 SSH 防空闲发送间隔（秒）
+    @Published public var sshAntiIdleIntervalSeconds: Int {
+        didSet {
+            let clamped = min(max(sshAntiIdleIntervalSeconds, Self.sshAntiIdleRange.lowerBound), Self.sshAntiIdleRange.upperBound)
+            if clamped != sshAntiIdleIntervalSeconds { sshAntiIdleIntervalSeconds = clamped }
+            defaults.set(sshAntiIdleIntervalSeconds, forKey: Keys.sshAntiIdleIntervalSeconds)
+        }
+    }
+
+    public static let sshAntiIdleRange: ClosedRange<Int> = 15...300
+
     /// 默认工作目录：与 ApexTerm 资料库工作台一致（~/Documents/AetherTerm）
     public static var defaultLibraryWorkdirPath: String {
         NSString(string: NSHomeDirectory())
@@ -128,5 +146,8 @@ public final class ShellPadSettings: ObservableObject {
         sidebarWidth = Self.sidebarWidthRange.contains(storedSidebarWidth) ? storedSidebarWidth : 252
         autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) == nil ? true : defaults.bool(forKey: Keys.autoCheckUpdates)
         updateLastCheckTimestamp = defaults.double(forKey: Keys.updateLastCheckTimestamp)
+        sshAntiIdleEnabled = defaults.object(forKey: Keys.sshAntiIdleEnabled) == nil ? true : defaults.bool(forKey: Keys.sshAntiIdleEnabled)
+        let storedAntiIdleInterval = defaults.integer(forKey: Keys.sshAntiIdleIntervalSeconds)
+        sshAntiIdleIntervalSeconds = Self.sshAntiIdleRange.contains(storedAntiIdleInterval) ? storedAntiIdleInterval : 45
     }
 }
