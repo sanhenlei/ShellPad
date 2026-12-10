@@ -31,6 +31,15 @@ final class TerminalController: ObservableObject {
     /// 终端视图标识：重开 shell 时更换 id 让 SwiftUI 重建视图
     @Published private(set) var sessionID = UUID()
 
+    /// 终端内容查找状态
+    @Published var isSearchPresented = false
+    @Published var searchQuery = ""
+    @Published var searchCaseSensitive = false
+    @Published private(set) var searchMatches: [TerminalSearchMatch] = []
+    @Published private(set) var currentMatchIndex: Int?
+    @Published private(set) var searchMatchesTruncated = false
+    @Published private(set) var searchFocusTrigger = 0
+
     /// 当前终端视图（强持有：切换标签页时视图离开视图层级，但 shell 与输出解析持续存活）
     private(set) var terminalView: LocalProcessTerminalView?
 
@@ -60,6 +69,7 @@ final class TerminalController: ObservableObject {
     private var lastUserInputDate = Date()
     nonisolated(unsafe) private var reconnectTimer: Timer?
     nonisolated(unsafe) private var antiIdleTimer: Timer?
+    nonisolated(unsafe) private var searchRefreshTask: Task<Void, Never>?
 
     /// 用户默认登录 shell（$SHELL），回退 /bin/zsh
     static let defaultShell: String = {
@@ -79,6 +89,7 @@ final class TerminalController: ObservableObject {
     deinit {
         reconnectTimer?.invalidate()
         antiIdleTimer?.invalidate()
+        searchRefreshTask?.cancel()
         let path = askPassCleanup.withLock { current -> String? in
             let p = current
             current = nil
@@ -227,6 +238,11 @@ final class TerminalController: ObservableObject {
 
     func attach(_ view: LocalProcessTerminalView) {
         terminalView = view
+        view.setProcessOutputHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleSearchRefreshAfterOutput()
+            }
+        }
         startShell(in: view)
         applyAppearance(to: view, force: true)
     }
@@ -311,6 +327,8 @@ final class TerminalController: ObservableObject {
     func shutdownSession() {
         isShuttingDown = true
         stopTimers()
+        searchRefreshTask?.cancel()
+        searchRefreshTask = nil
         appliedAppearanceKey = nil
         cleanupAskPass()
         terminalView?.terminate()
@@ -558,5 +576,246 @@ final class TerminalController: ObservableObject {
             payload += "\n"
         }
         return payload
+    }
+
+    // MARK: - 终端内容查找
+
+    /// 查找计数文案（如 "2 / 14"、"12 / 5000+"、"0 / 0"）
+    var searchStatusText: String {
+        guard !searchQuery.isEmpty else { return "" }
+        guard !searchMatches.isEmpty else { return "0 / 0" }
+        let current = (currentMatchIndex ?? 0) + 1
+        let suffix = searchMatchesTruncated ? "+" : ""
+        return "\(current) / \(searchMatches.count)\(suffix)"
+    }
+
+    /// 打开悬浮查找栏；若当前有单行选区则自动预填，并聚焦输入框
+    func openSearch() {
+        isSearchPresented = true
+        if let selected = terminalView?.getSelection()?
+            .trimmingCharacters(in: .newlines),
+           !selected.isEmpty,
+           !selected.contains("\n") {
+            searchQuery = selected
+        }
+        searchFocusTrigger &+= 1
+        if searchQuery.isEmpty {
+            clearSearchResults()
+        } else {
+            performSearch(autoScroll: true, preserveCurrentIfPossible: false)
+        }
+    }
+
+    /// 关闭查找栏、清除全部高亮并将焦点还给终端
+    func closeSearch() {
+        isSearchPresented = false
+        searchRefreshTask?.cancel()
+        searchRefreshTask = nil
+        clearSearchResults()
+        focusTerminal()
+    }
+
+    /// 更新查找关键字并实时全量高亮
+    func updateSearchQuery(_ query: String) {
+        guard searchQuery != query else { return }
+        searchQuery = query
+        if query.isEmpty {
+            clearSearchResults()
+        } else {
+            performSearch(autoScroll: true, preserveCurrentIfPossible: false)
+        }
+    }
+
+    /// 切换大小写敏感并重新扫描
+    func toggleSearchCaseSensitive() {
+        searchCaseSensitive.toggle()
+        if !searchQuery.isEmpty {
+            performSearch(autoScroll: true, preserveCurrentIfPossible: false)
+        }
+    }
+
+    /// 查找下一个匹配项（支持环绕）
+    func findNextMatch() {
+        stepMatch(forward: true)
+    }
+
+    /// 查找上一个匹配项（支持环绕）
+    func findPreviousMatch() {
+        stepMatch(forward: false)
+    }
+
+    /// 标签切换或视图重新挂载后同步当前查找高亮
+    func syncSearchHighlights() {
+        guard isSearchPresented, !searchMatches.isEmpty else {
+            (terminalView as? FocusAwareTerminalView)?.updateSearchHighlights(matches: [], activeIndex: nil)
+            return
+        }
+        (terminalView as? FocusAwareTerminalView)?.updateSearchHighlights(
+            matches: searchMatches,
+            activeIndex: currentMatchIndex
+        )
+    }
+
+    /// 终端尺寸变更（可能引发软换行重排）时防抖重算匹配坐标
+    func handleTerminalFrameChanged() {
+        guard isSearchPresented, !searchQuery.isEmpty else { return }
+        scheduleSearchRefreshAfterOutput()
+    }
+
+    private func stepMatch(forward: Bool) {
+        if !isSearchPresented {
+            if searchQuery.isEmpty {
+                openSearch()
+                return
+            }
+            isSearchPresented = true
+            performSearch(autoScroll: false, preserveCurrentIfPossible: true)
+        } else if searchMatches.isEmpty, !searchQuery.isEmpty {
+            performSearch(autoScroll: false, preserveCurrentIfPossible: false)
+        }
+
+        guard let nextIndex = TerminalSearchEngine.nextMatchIndex(
+            current: currentMatchIndex,
+            count: searchMatches.count,
+            forward: forward
+        ) else {
+            return
+        }
+
+        currentMatchIndex = nextIndex
+        scrollToCurrentMatch()
+        (terminalView as? FocusAwareTerminalView)?.updateSearchHighlights(
+            matches: searchMatches,
+            activeIndex: currentMatchIndex
+        )
+    }
+
+    private func scheduleSearchRefreshAfterOutput() {
+        guard isSearchPresented, !searchQuery.isEmpty else { return }
+        searchRefreshTask?.cancel()
+        searchRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard let self, !Task.isCancelled else { return }
+            guard self.isSearchPresented, !self.searchQuery.isEmpty else { return }
+            self.performSearch(autoScroll: false, preserveCurrentIfPossible: true)
+        }
+    }
+
+    private func clearSearchResults() {
+        searchMatches = []
+        currentMatchIndex = nil
+        searchMatchesTruncated = false
+        (terminalView as? FocusAwareTerminalView)?.updateSearchHighlights(matches: [], activeIndex: nil)
+    }
+
+    private func performSearch(autoScroll: Bool, preserveCurrentIfPossible: Bool) {
+        guard !searchQuery.isEmpty,
+              let view = terminalView,
+              let content = view.terminalContentSnapshot(region: .all, buffer: .active) else {
+            clearSearchResults()
+            return
+        }
+
+        let previousMatch: TerminalSearchMatch? = {
+            guard let idx = currentMatchIndex, idx >= 0, idx < searchMatches.count else { return nil }
+            return searchMatches[idx]
+        }()
+        let previousIndex = currentMatchIndex
+
+        let searchRows = content.rows.enumerated().map { rowIndex, row in
+            TerminalSearchRow(
+                bufferRow: rowIndex,
+                isWrapped: row.isWrapped,
+                cells: row.cells.map { TerminalSearchCell(text: $0.text, width: $0.width) }
+            )
+        }
+
+        let outcome = TerminalSearchEngine.search(
+            query: searchQuery,
+            in: searchRows,
+            caseSensitive: searchCaseSensitive
+        )
+
+        searchMatches = outcome.matches
+        searchMatchesTruncated = outcome.truncated
+
+        let state = view.terminalStateSnapshot()
+        if outcome.matches.isEmpty {
+            currentMatchIndex = nil
+        } else if preserveCurrentIfPossible {
+            if let previousMatch,
+               let sameIndex = outcome.matches.firstIndex(where: {
+                   $0.primaryRow == previousMatch.primaryRow && $0.startCol == previousMatch.startCol
+               }) {
+                currentMatchIndex = sameIndex
+            } else if let previousIndex {
+                currentMatchIndex = max(0, min(previousIndex, outcome.matches.count - 1))
+            } else {
+                let viewportRange = state.viewportRow..<(state.viewportRow + max(1, state.dimensions.rows))
+                currentMatchIndex = TerminalSearchEngine.initialMatchIndex(
+                    in: outcome.matches,
+                    viewportRowRange: viewportRange
+                )
+            }
+        } else {
+            let viewportRange = state.viewportRow..<(state.viewportRow + max(1, state.dimensions.rows))
+            currentMatchIndex = TerminalSearchEngine.initialMatchIndex(
+                in: outcome.matches,
+                viewportRowRange: viewportRange
+            )
+        }
+
+        if autoScroll {
+            scrollToCurrentMatch(
+                totalRows: content.rows.count,
+                isAlternateBuffer: content.inputState.isAlternateBuffer,
+                state: state
+            )
+        }
+
+        (view as? FocusAwareTerminalView)?.updateSearchHighlights(
+            matches: searchMatches,
+            activeIndex: currentMatchIndex
+        )
+    }
+
+    private func scrollToCurrentMatch(
+        totalRows: Int? = nil,
+        isAlternateBuffer: Bool? = nil,
+        state cachedState: TerminalViewStateSnapshot? = nil
+    ) {
+        guard let view = terminalView,
+              let idx = currentMatchIndex,
+              idx >= 0,
+              idx < searchMatches.count else {
+            return
+        }
+
+        let isAlt: Bool
+        if let isAlternateBuffer {
+            isAlt = isAlternateBuffer
+        } else {
+            isAlt = view.terminalInputStateSnapshot()?.isAlternateBuffer ?? false
+        }
+        guard !isAlt else { return }
+
+        let resolvedTotalRows: Int
+        if let totalRows {
+            resolvedTotalRows = totalRows
+        } else if let content = view.terminalContentSnapshot(region: .all, buffer: .active) {
+            resolvedTotalRows = content.rows.count
+        } else {
+            return
+        }
+
+        let state = cachedState ?? view.terminalStateSnapshot()
+        if let target = TerminalSearchEngine.scrollTargetRow(
+            forMatchRow: searchMatches[idx].primaryRow,
+            viewportRow: state.viewportRow,
+            visibleRows: state.dimensions.rows,
+            totalRows: resolvedTotalRows
+        ) {
+            view.scrollTo(row: target)
+        }
     }
 }

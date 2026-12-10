@@ -48,11 +48,54 @@ struct ShellPadApp: App {
                 }
                 .keyboardShortcut("\\", modifiers: .command)
             }
+            CommandGroup(after: .textEditing) {
+                Button("查找…") {
+                    if Self.isMainWindowActiveWithoutSheet() {
+                        tabStore.activeTab?.controller.openSearch()
+                    } else {
+                        Self.dispatchStandardFindAction(.showFindPanel)
+                    }
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button("查找下一个") {
+                    if Self.isMainWindowActiveWithoutSheet() {
+                        tabStore.activeTab?.controller.findNextMatch()
+                    } else {
+                        Self.dispatchStandardFindAction(.next)
+                    }
+                }
+                .keyboardShortcut("g", modifiers: .command)
+
+                Button("查找上一个") {
+                    if Self.isMainWindowActiveWithoutSheet() {
+                        tabStore.activeTab?.controller.findPreviousMatch()
+                    } else {
+                        Self.dispatchStandardFindAction(.previous)
+                    }
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+            }
         }
 
         Settings {
             SettingsView()
         }
+    }
+
+    private static func isMainWindowActiveWithoutSheet() -> Bool {
+        guard let mainWindow = AppDelegate.mainWindow,
+              NSApp.keyWindow === mainWindow,
+              mainWindow.attachedSheet == nil else {
+            return false
+        }
+        return true
+    }
+
+    private static func dispatchStandardFindAction(_ action: NSFindPanelAction) {
+        let item = NSMenuItem()
+        item.tag = Int(action.rawValue)
+        NSApp.sendAction(#selector(NSTextView.performFindPanelAction(_:)), to: nil, from: item)
     }
 }
 

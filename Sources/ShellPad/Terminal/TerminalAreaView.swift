@@ -365,7 +365,7 @@ private struct TerminalTabContentView: View {
     }
 }
 
-/// 单个终端窗格内容：在远程 SSH 断连或重连倒计时期间，于顶部展示操作提示条
+/// 单个终端窗格内容：在远程 SSH 断连或重连倒计时期间，于顶部展示操作提示条；支持右上角悬浮查找栏
 private struct TerminalPaneContent: View {
     @ObservedObject var controller: TerminalController
 
@@ -374,8 +374,16 @@ private struct TerminalPaneContent: View {
             if controller.isRemote {
                 RemoteDisconnectBannerView(controller: controller)
             }
-            TerminalHostView(controller: controller)
-                .id(controller.sessionID)
+            ZStack(alignment: .topTrailing) {
+                TerminalHostView(controller: controller)
+                    .id(controller.sessionID)
+                if controller.isSearchPresented {
+                    TerminalSearchBarView(controller: controller)
+                        .padding(.top, 8)
+                        .padding(.trailing, 14)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
         }
     }
 }
