@@ -227,6 +227,7 @@ if [ "$CONFIRMED" -eq 1 ]; then
     sleep 0.5
   fi
 
+  BACKUP=""
   if [ -d "$TARGET" ]; then
     BACKUP="/Applications/$APP_NAME.backup.app"
     rm -rf "$BACKUP"
@@ -236,6 +237,9 @@ if [ "$CONFIRMED" -eq 1 ]; then
   rm -rf "$TARGET"
   cp -R "$APP_ROOT" "$TARGET"
   echo "==> 已安装到 $TARGET"
+  if [ -n "$BACKUP" ] && [ -d "$BACKUP" ]; then
+    rm -rf "$BACKUP"
+  fi
 
   if [ -n "$WAS_RUNNING" ]; then
     echo "==> 重新启动 $TARGET"

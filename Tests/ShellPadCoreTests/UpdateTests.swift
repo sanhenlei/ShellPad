@@ -67,5 +67,6 @@ final class UpdateTests: XCTestCase {
         XCTAssertTrue(script.contains("xattr -cr \"$STAGE\""))
         XCTAssertTrue(script.contains("hdiutil detach \"$MOUNT\""))
         XCTAssertTrue(script.contains("open -n \"$TARGET\""))
+        XCTAssertTrue(script.contains("rm -rf \"$BACKUP\" 2>/dev/null || true"))
     }
 }

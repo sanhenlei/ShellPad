@@ -164,6 +164,7 @@ public enum UpdateInstaller {
           mv "$TARGET" "$BACKUP"
         fi
         mv "$STAGE" "$TARGET"
+        rm -rf "$BACKUP" 2>/dev/null || true
 
         hdiutil detach "$MOUNT" -quiet 2>/dev/null || true
         rmdir "$MOUNT" 2>/dev/null || true
