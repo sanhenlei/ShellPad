@@ -182,6 +182,29 @@ final class TerminalTabStore: ObservableObject {
         return tab
     }
 
+    /// 处理外部传入的一个或多个目标目录（如 `open -a ShellPad "$@"` 或 `shellpad://`）：
+    /// - `hasExistingWindow == true`（已有打开的窗口）：一律为每个目录新建标签页；
+    /// - `hasExistingWindow == false`（冷启动尚无窗口）：若当前仅有冷启动自动创建的唯一未启动默认本地页签，
+    ///   首个目录直接复用该页签（避免冷启动多出一个家目录空页签），其余目录依次新建标签页。
+    func openExternalDirectories(_ directories: [String], hasExistingWindow: Bool) {
+        guard !directories.isEmpty else { return }
+        var remaining = directories[...]
+        if !hasExistingWindow,
+           tabs.count == 1,
+           let firstTab = tabs.first,
+           !firstTab.isSplit,
+           !firstTab.primaryController.isRemote,
+           firstTab.primaryController.terminalView == nil,
+           let firstDir = remaining.popFirst() {
+            firstTab.primaryController.initialWorkingDirectory = firstDir
+            firstTab.primaryController.currentDirectory = firstDir
+            activeTab = firstTab
+        }
+        for dir in remaining {
+            newTab(initialWorkingDirectory: dir)
+        }
+    }
+
     /// 复制会话：紧挨源标签右侧新建一个继承相同工作目录（或远程主机）的会话页签并激活
     @discardableResult
     func duplicate(_ sourceTab: TerminalTab) -> TerminalTab {

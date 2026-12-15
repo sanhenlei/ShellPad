@@ -67,6 +67,8 @@ public final class LibraryStore: ObservableObject {
     @Published public private(set) var commandGroups: [String] = []
     @Published public private(set) var noteGroups: [String] = []
     @Published public private(set) var workdirURL: URL?
+    /// 内容或文件树变更版本号（用于触发右侧预览面板自动刷新）
+    @Published public private(set) var contentRevision: UInt64 = 0
 
     private let fileManager = FileManager.default
     private var watchers: [DispatchSourceFileSystemObject] = []
@@ -150,6 +152,7 @@ public final class LibraryStore: ObservableObject {
         notes = result.notes
         commandGroups = result.commandGroups
         noteGroups = result.noteGroups
+        contentRevision &+= 1
         startWatching()
     }
 
@@ -160,6 +163,7 @@ public final class LibraryStore: ObservableObject {
         notes = Self.scanFiles(kind: .note, in: workdir)
         commandGroups = Self.scanGroups(in: Self.rootDirectory(kind: .command, workdir: workdir))
         noteGroups = Self.scanGroups(in: Self.rootDirectory(kind: .note, workdir: workdir))
+        contentRevision &+= 1
         startWatching()
     }
 
@@ -276,6 +280,7 @@ public final class LibraryStore: ObservableObject {
         }
         try Data(content.utf8).write(to: file.url, options: .atomic)
         previewCache[file.url] = Self.extractPreview(fromContent: content, fallbackTitle: file.title)
+        contentRevision &+= 1
     }
 
     /// Renames the file so its filename-title stays in sync. Returns the updated entry.

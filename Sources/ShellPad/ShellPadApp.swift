@@ -18,6 +18,7 @@ struct ShellPadApp: App {
             // 需要 macOS 15，本应用目标是 14）。
         }
         .windowToolbarStyle(.unified(showsTitle: true))
+        .handlesExternalEvents(matching: [])
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") {
@@ -124,17 +125,78 @@ struct MainWindowAccessor: NSViewRepresentable {
 
 @MainActor
 enum ShellPadURLRouter {
-    /// shellpad://open?path=<目录>：唤醒主窗口并在新页签打开指定目录。
-    /// 冷启动与运行中两种情况 macOS 都会把 URL 事件投递到这里。
+    /// 解析外部传入的 URL（支持 `shellpad://open?path=...` 与 `file://` 文件/文件夹路径）：
+    /// - 目录直接返回标准化路径；
+    /// - 普通文件自动取其父目录；
+    /// - 不存在的路径忽略；
+    /// - 按原顺序去重（同一目录下多选文件只打开 1 个该目录的标签页）。
+    static func resolveDirectories(from urls: [URL], fileManager: FileManager = .default) -> [String] {
+        var seen: Set<String> = []
+        var directories: [String] = []
+
+        for url in urls {
+            let candidatePath: String?
+            if url.scheme == "shellpad" {
+                if url.host == "open",
+                   let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                    candidatePath = components.queryItems?.first(where: { $0.name == "path" })?.value
+                } else {
+                    candidatePath = nil
+                }
+            } else if url.isFileURL {
+                candidatePath = url.path
+            } else {
+                candidatePath = nil
+            }
+
+            guard let rawPath = candidatePath, !rawPath.isEmpty else { continue }
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: rawPath, isDirectory: &isDir) else { continue }
+
+            let resolvedDir: String
+            if isDir.boolValue {
+                resolvedDir = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+            } else {
+                let parentURL = URL(fileURLWithPath: rawPath).deletingLastPathComponent().standardizedFileURL
+                var parentIsDir: ObjCBool = false
+                guard fileManager.fileExists(atPath: parentURL.path, isDirectory: &parentIsDir),
+                      parentIsDir.boolValue else { continue }
+                resolvedDir = parentURL.path
+            }
+
+            if seen.insert(resolvedDir).inserted {
+                directories.append(resolvedDir)
+            }
+        }
+
+        return directories
+    }
+
+    /// shellpad://open?path=<路径>：唤醒主窗口并在新页签打开指定目录（兼容旧调用方）
     static func handle(_ url: URL, tabStore: TerminalTabStore) {
-        guard url.scheme == "shellpad",
-              url.host == "open",
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let path = components.queryItems?.first(where: { $0.name == "path" })?.value else { return }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return }
-        AppDelegate.ensureMainWindowVisible()
-        tabStore.newTab(initialWorkingDirectory: path)
+        handleOpenURLs([url], tabStore: tabStore, hasExistingWindow: AppDelegate.hasMainWindow)
+    }
+
+    /// 统一路由 `open -a ShellPad "$@"`、`shellpad://` 或 Dock 拖入的 URL：
+    /// 若已有打开（含隐藏）的主窗口，将其唤醒到前台并在其中新建标签页；
+    /// 若处于冷启动尚无窗口，首个目录复用默认空页签，其余依次新建标签页。
+    static func handleOpenURLs(
+        _ urls: [URL],
+        tabStore: TerminalTabStore,
+        hasExistingWindow: Bool? = nil
+    ) {
+        let windowExists = hasExistingWindow ?? AppDelegate.hasMainWindow
+        let directories = resolveDirectories(from: urls)
+        guard !directories.isEmpty else {
+            if windowExists {
+                AppDelegate.ensureMainWindowVisible()
+            }
+            return
+        }
+        tabStore.openExternalDirectories(directories, hasExistingWindow: windowExists)
+        if windowExists {
+            AppDelegate.ensureMainWindowVisible()
+        }
     }
 }
 
@@ -142,6 +204,10 @@ enum ShellPadURLRouter {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) static weak var mainWindow: NSWindow?
     private static let windowDelegate = MainWindowDelegate()
+
+    static var hasMainWindow: Bool {
+        mainWindow != nil || NSApp.windows.contains(where: { $0.canBecomeMain })
+    }
 
     static func registerMainWindow(_ window: NSWindow) {
         guard mainWindow !== window else { return }
@@ -175,13 +241,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // 注册 shellpad:// URL 处理。必须在启动早期注册，冷启动时排在队列里的
-        // GetURL 事件才不会丢；自己路由到现有主窗口，永不新建窗口。
-        NSAppleEventManager.shared().setEventHandler(
+        // 注册 shellpad:// URL 与 open -a / 文件拖放 (odoc) 事件处理。
+        // 必须在启动早期注册，冷启动时排在队列里的 AppleEvent 才不会丢失，
+        // 并由本应用自行路由到唯一主窗口，永不新建第二个窗口。
+        let eventManager = NSAppleEventManager.shared()
+        eventManager.setEventHandler(
             self,
             andSelector: #selector(handleGetURLEvent(_:withReplyEvent:)),
             forEventClass: AEEventClass(kAEGetURL),
             andEventID: AEEventID(kAEGetURL)
+        )
+        eventManager.setEventHandler(
+            self,
+            andSelector: #selector(handleOpenDocumentsEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kCoreEventClass),
+            andEventID: AEEventID(kAEOpenDocuments)
         )
     }
 
@@ -189,6 +263,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let urlString = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
               let url = URL(string: urlString) else { return }
         ShellPadURLRouter.handle(url, tabStore: TerminalTabStore.shared)
+    }
+
+    @objc private func handleOpenDocumentsEvent(_ event: NSAppleEventDescriptor, withReplyEvent replyEvent: NSAppleEventDescriptor) {
+        guard let directObject = event.paramDescriptor(forKeyword: keyDirectObject) else { return }
+        let urls = Self.extractFileURLs(from: directObject)
+        ShellPadURLRouter.handleOpenURLs(urls, tabStore: TerminalTabStore.shared)
+    }
+
+    static func extractFileURLs(from descriptor: NSAppleEventDescriptor) -> [URL] {
+        if descriptor.descriptorType == typeAEList {
+            guard descriptor.numberOfItems > 0 else { return [] }
+            return (1...descriptor.numberOfItems).compactMap { index in
+                guard let item = descriptor.atIndex(index) else { return nil }
+                return extractURL(from: item)
+            }
+        }
+        return extractURL(from: descriptor).map { [$0] } ?? []
+    }
+
+    private static func extractURL(from item: NSAppleEventDescriptor) -> URL? {
+        if let fileURL = item.fileURLValue {
+            return fileURL
+        }
+        if let coerced = item.coerce(toDescriptorType: typeFileURL) {
+            if let fileURL = coerced.fileURLValue {
+                return fileURL
+            }
+            if let raw = String(data: coerced.data, encoding: .utf8),
+               let url = URL(string: raw) {
+                return url
+            }
+        }
+        if let raw = item.stringValue {
+            if raw.hasPrefix("/") {
+                return URL(fileURLWithPath: raw)
+            }
+            return URL(string: raw)
+        }
+        return nil
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        ShellPadURLRouter.handleOpenURLs(urls, tabStore: TerminalTabStore.shared)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -200,12 +317,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            if Self.ensureMainWindowVisible() {
-                return false
-            }
-        } else {
-            Self.mainWindow?.makeKeyAndOrderFront(nil)
+        if Self.ensureMainWindowVisible() {
+            return false
         }
         return true
     }

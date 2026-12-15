@@ -16,6 +16,7 @@ public final class ShellPadSettings: ObservableObject {
         static let filePanelVisible = "shellpad.filePanel.visible"
         static let filePanelBookmarks = "shellpad.filePanel.bookmarks"
         static let sidebarWidth = "shellpad.sidebar.width"
+        static let notePreviewWidth = "shellpad.notePreview.width"
         static let autoCheckUpdates = "shellpad.update.autoCheck"
         static let updateLastCheckTimestamp = "shellpad.update.lastCheckTimestamp"
         static let sshAntiIdleEnabled = "shellpad.ssh.antiIdleEnabled"
@@ -92,6 +93,18 @@ public final class ShellPadSettings: ObservableObject {
     /// 侧栏宽度可调范围
     public static let sidebarWidthRange: ClosedRange<Double> = 200...520
 
+    /// 右侧笔记预览面板宽度
+    @Published public var notePreviewWidth: Double {
+        didSet {
+            let clamped = min(max(notePreviewWidth, Self.notePreviewWidthRange.lowerBound), Self.notePreviewWidthRange.upperBound)
+            if clamped != notePreviewWidth { notePreviewWidth = clamped }
+            defaults.set(notePreviewWidth, forKey: Keys.notePreviewWidth)
+        }
+    }
+
+    /// 右侧笔记预览面板宽度可调范围
+    public static let notePreviewWidthRange: ClosedRange<Double> = 260...800
+
     /// 启动时自动检查更新
     @Published public var autoCheckUpdates: Bool {
         didSet { defaults.set(autoCheckUpdates, forKey: Keys.autoCheckUpdates) }
@@ -144,6 +157,8 @@ public final class ShellPadSettings: ObservableObject {
         }
         let storedSidebarWidth = defaults.double(forKey: Keys.sidebarWidth)
         sidebarWidth = Self.sidebarWidthRange.contains(storedSidebarWidth) ? storedSidebarWidth : 252
+        let storedNotePreviewWidth = defaults.double(forKey: Keys.notePreviewWidth)
+        notePreviewWidth = Self.notePreviewWidthRange.contains(storedNotePreviewWidth) ? storedNotePreviewWidth : 400
         autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) == nil ? true : defaults.bool(forKey: Keys.autoCheckUpdates)
         updateLastCheckTimestamp = defaults.double(forKey: Keys.updateLastCheckTimestamp)
         sshAntiIdleEnabled = defaults.object(forKey: Keys.sshAntiIdleEnabled) == nil ? true : defaults.bool(forKey: Keys.sshAntiIdleEnabled)

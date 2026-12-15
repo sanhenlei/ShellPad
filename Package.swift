@@ -9,6 +9,8 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.99.0"),
         // Markdown 渲染（笔记预览）
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui", from: "2.4.0"),
+        // GFM 解析器（已随 swift-markdown-ui 锁定在 Package.resolved 中）
+        .package(url: "https://github.com/swiftlang/swift-cmark", from: "0.4.0"),
     ],
     targets: [
         // 纯逻辑层：资料库兼容、插值、监控解析、本地文件后端（可单测）
@@ -22,6 +24,8 @@ let package = Package(
                 "ShellPadCore",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

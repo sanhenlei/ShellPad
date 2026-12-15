@@ -4,6 +4,9 @@ import SwiftUI
 /// 左侧资料库面板：命令/笔记两个页签切换浏览、搜索、发送到终端
 struct LibrarySidebarView: View {
     @ObservedObject var store: LibraryStore
+    var previewingNoteURL: URL? = nil
+    var onPreviewNote: ((LibraryFile) -> Void)? = nil
+    var onNoteSaved: ((LibraryFile, LibraryFile) -> Void)? = nil
     /// 注入终端回调：(命令文本, 是否立即执行)
     let onInsert: (String, Bool) -> Void
 
@@ -97,7 +100,17 @@ struct LibrarySidebarView: View {
                 }
             case .note(let file, let initialGroup):
                 EditorWindow.present(title: file == nil ? "新建笔记" : "编辑笔记", minSize: CGSize(width: 780, height: 520)) {
-                    NoteEditorSheet(store: store, file: file, initialGroup: initialGroup) { editorRoute = nil }
+                    NoteEditorSheet(
+                        store: store,
+                        file: file,
+                        initialGroup: initialGroup,
+                        onDone: { editorRoute = nil },
+                        onSaved: { saved in
+                            if let file {
+                                onNoteSaved?(file, saved)
+                            }
+                        }
+                    )
                 }
             }
             editorRoute = nil
@@ -341,14 +354,21 @@ struct LibrarySidebarView: View {
                                         NoteRow(
                                             file: file,
                                             previewText: store.previewText(for: file),
-                                            availableGroups: store.noteGroups
-                                        ) {
-                                            editorRoute = .note(file)
-                                        } onMove: { target in
-                                            move(file, toGroup: target)
-                                        } onDelete: {
-                                            pendingDelete = file
-                                        }
+                                            availableGroups: store.noteGroups,
+                                            isPreviewing: previewingNoteURL == file.url,
+                                            onPreview: {
+                                                onPreviewNote?(file)
+                                            },
+                                            onEdit: {
+                                                editorRoute = .note(file)
+                                            },
+                                            onMove: { target in
+                                                move(file, toGroup: target)
+                                            },
+                                            onDelete: {
+                                                pendingDelete = file
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -744,11 +764,13 @@ struct CommandRow: View {
     }
 }
 
-/// 笔记行：保持双击打开编辑器，右侧悬停显示编辑按钮
+/// 笔记行：保持双击打开编辑器，右侧悬停显示预览与编辑按钮
 struct NoteRow: View {
     let file: LibraryFile
     let previewText: String
     let availableGroups: [String]
+    var isPreviewing: Bool = false
+    var onPreview: () -> Void = {}
     let onEdit: () -> Void
     let onMove: (String?) -> Void
     let onDelete: () -> Void
@@ -763,33 +785,55 @@ struct NoteRow: View {
                 .frame(width: 18, height: 18)
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
             Text(file.title)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: isPreviewing ? .semibold : .medium))
                 .foregroundStyle(PadStyle.primary)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            if hovering {
-                Button {
-                    onEdit()
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(PadStyle.secondary)
-                        .frame(width: 20, height: 20)
-                        .background(PadStyle.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+            if hovering || isPreviewing {
+                HStack(spacing: 4) {
+                    Button {
+                        onPreview()
+                    } label: {
+                        Image(systemName: isPreviewing ? "eye.fill" : "eye")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(isPreviewing ? PadStyle.accent : PadStyle.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(
+                                isPreviewing ? PadStyle.accent.opacity(0.14) : PadStyle.primary.opacity(0.07),
+                                in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            )
+                    }
+                    .buttonStyle(.borderless)
+                    .help(isPreviewing ? "关闭预览" : "在右侧预览笔记")
+
+                    if hovering {
+                        Button {
+                            onEdit()
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(PadStyle.secondary)
+                                .frame(width: 20, height: 20)
+                                .background(PadStyle.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                        }
+                        .buttonStyle(.borderless)
+                        .help("编辑笔记")
+                    }
                 }
-                .buttonStyle(.borderless)
-                .help("编辑笔记")
             }
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4.5)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(hovering ? PadStyle.primary.opacity(0.06) : Color.clear)
+                .fill(isPreviewing ? PadStyle.accent.opacity(0.09) : (hovering ? PadStyle.primary.opacity(0.06) : Color.clear))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(hovering ? PadStyle.border.opacity(0.45) : Color.clear, lineWidth: 0.6)
+                .stroke(
+                    isPreviewing ? PadStyle.accent.opacity(0.45) : (hovering ? PadStyle.border.opacity(0.45) : Color.clear),
+                    lineWidth: 0.6
+                )
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onEdit() }
@@ -798,6 +842,7 @@ struct NoteRow: View {
         }
         .help(previewText)
         .contextMenu {
+            Button(isPreviewing ? "关闭预览" : "在右侧预览") { onPreview() }
             Button("编辑…") { onEdit() }
             moveMenu
             Divider()

@@ -157,4 +157,76 @@ final class TerminalTabStoreTests: XCTestCase {
         XCTAssertTrue(duplicated.controller.isRemote)
         XCTAssertEqual(duplicated.controller.remoteHost, host, "复制远程会话页签应继承相同的远程服务器配置")
     }
+
+    func testResolveDirectoriesHandlesFoldersFilesDeduplicationAndShellPadURL() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("shellpad-open-test-\(UUID().uuidString)", isDirectory: true)
+        let dirA = root.appendingPathComponent("dirA", isDirectory: true)
+        let dirB = root.appendingPathComponent("dirB", isDirectory: true)
+        try fm.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dirB, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let fileA1 = dirA.appendingPathComponent("a1.txt")
+        let fileA2 = dirA.appendingPathComponent("a2.txt")
+        let fileB1 = dirB.appendingPathComponent("b1.log")
+        try Data("1".utf8).write(to: fileA1)
+        try Data("2".utf8).write(to: fileA2)
+        try Data("3".utf8).write(to: fileB1)
+
+        let missing = root.appendingPathComponent("does-not-exist")
+        var components = URLComponents()
+        components.scheme = "shellpad"
+        components.host = "open"
+        components.queryItems = [URLQueryItem(name: "path", value: fileB1.path)]
+        let customURL = components.url!
+
+        let resolved = ShellPadURLRouter.resolveDirectories(from: [
+            fileA1,
+            fileA2,
+            dirA,
+            missing,
+            customURL,
+        ])
+
+        XCTAssertEqual(resolved, [dirA.standardizedFileURL.path, dirB.standardizedFileURL.path])
+    }
+
+    func testOpenExternalDirectoriesReusesColdLaunchTabOrCreatesNewTabsWhenWindowExists() {
+        // 1. 冷启动尚无窗口（hasExistingWindow == false）：首个目录复用唯一未启动的初始标签，第二个目录新建
+        let coldStore = TerminalTabStore()
+        let firstColdTab = coldStore.activeTab!
+        coldStore.openExternalDirectories(["/tmp/a", "/tmp/b"], hasExistingWindow: false)
+        XCTAssertEqual(coldStore.tabs.count, 2)
+        XCTAssertTrue(coldStore.tabs[0] === firstColdTab)
+        XCTAssertEqual(coldStore.tabs[0].primaryController.initialWorkingDirectory, "/tmp/a")
+        XCTAssertEqual(coldStore.tabs[1].primaryController.initialWorkingDirectory, "/tmp/b")
+        XCTAssertEqual(coldStore.activeTabID, coldStore.tabs[1].id)
+
+        // 2. 已有打开窗口（hasExistingWindow == true）：即使首标签未 attach，也一律新建标签并激活
+        let warmStore = TerminalTabStore()
+        let existingTab = warmStore.activeTab!
+        warmStore.openExternalDirectories(["/tmp/c"], hasExistingWindow: true)
+        XCTAssertEqual(warmStore.tabs.count, 2)
+        XCTAssertNil(existingTab.primaryController.initialWorkingDirectory)
+        XCTAssertEqual(warmStore.activeTab?.primaryController.initialWorkingDirectory, "/tmp/c")
+    }
+
+    func testExtractFileURLsFromAppleEventDescriptorSingleAndList() {
+        let singleURL = URL(fileURLWithPath: "/tmp/本地需求开发 2")
+        let singleDescriptor = NSAppleEventDescriptor(fileURL: singleURL)
+        let extractedSingle = AppDelegate.extractFileURLs(from: singleDescriptor)
+        XCTAssertEqual(extractedSingle.map(\.path), [singleURL.path])
+
+        let listDescriptor = NSAppleEventDescriptor.list()
+        let url1 = URL(fileURLWithPath: "/tmp/海南性能平台/本地需求开发")
+        let url2 = URL(fileURLWithPath: "/tmp/notes/readme.md")
+        listDescriptor.insert(NSAppleEventDescriptor(fileURL: url1), at: 1)
+        listDescriptor.insert(NSAppleEventDescriptor(fileURL: url2), at: 2)
+        let extractedList = AppDelegate.extractFileURLs(from: listDescriptor)
+        XCTAssertEqual(extractedList.map(\.path), [url1.path, url2.path])
+
+        let emptyList = NSAppleEventDescriptor.list()
+        XCTAssertTrue(AppDelegate.extractFileURLs(from: emptyList).isEmpty)
+    }
 }

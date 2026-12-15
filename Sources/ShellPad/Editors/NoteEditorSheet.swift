@@ -1,4 +1,3 @@
-import MarkdownUI
 import ShellPadCore
 import SwiftUI
 
@@ -8,6 +7,7 @@ struct NoteEditorSheet: View {
     let file: LibraryFile?
     var initialGroup: String? = nil
     let onDone: () -> Void
+    var onSaved: ((LibraryFile) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
@@ -207,18 +207,15 @@ struct NoteEditorSheet: View {
             if showHeader {
                 paneHeader(icon: "eye", title: "实时预览")
             }
-            ScrollView {
-                Markdown(content.isEmpty ? "*暂无内容*" : content)
-                    .markdownTheme(.notePreview)
-                    .markdownCodeSyntaxHighlighter(NoteCodeHighlighter())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-            }
+            NoteMarkdownPreviewView(
+                markdown: content.isEmpty ? "*暂无内容*" : content,
+                documentID: file?.url.path ?? "__new_note__"
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                .fill(Color(nsColor: .textBackgroundColor))
         )
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
@@ -282,8 +279,10 @@ struct NoteEditorSheet: View {
                     current = try store.move(current, toGroup: group)
                 }
                 try store.write(current, content: content)
+                onSaved?(current)
             } else {
-                _ = try store.createFile(kind: .note, title: trimmedTitle, group: group, content: content.isEmpty ? "# 新笔记\n" : content)
+                let created = try store.createFile(kind: .note, title: trimmedTitle, group: group, content: content.isEmpty ? "# 新笔记\n" : content)
+                onSaved?(created)
             }
             onDone()
             EditorWindow.closeActive()

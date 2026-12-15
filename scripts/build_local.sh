@@ -102,6 +102,17 @@ cat > "$APP_ROOT/Contents/Info.plist" <<PLIST
             <key>CFBundleURLSchemes</key><array><string>shellpad</string></array>
         </dict>
     </array>
+    <key>CFBundleDocumentTypes</key><array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Folder or File</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array>
+                <string>public.folder</string>
+                <string>public.item</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleName</key><string>$APP_NAME</string>
     <key>CFBundleDisplayName</key><string>$APP_NAME</string>
     <key>CFBundlePackageType</key><string>APPL</string>
