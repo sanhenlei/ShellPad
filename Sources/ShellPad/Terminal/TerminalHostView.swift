@@ -69,6 +69,7 @@ final class TerminalSearchHighlightOverlayView: NSView {
 final class FocusAwareTerminalView: LocalProcessTerminalView {
     var onActivate: (() -> Void)?
     var onUserInput: (() -> Void)?
+    var onCommitOrCancelInput: (() -> Void)?
     var onOpenSearch: (() -> Void)?
     var onFindNext: (() -> Void)?
     var onFindPrevious: (() -> Void)?
@@ -85,6 +86,10 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
     private var lastSyncedViewportRow: Int = -1
     private var lastSyncedBoundsSize: CGSize = .zero
 
+    private var cursorClickDownPoint: NSPoint?
+    private var cursorClickCount: Int = 0
+    private var cursorClickModifiers: NSEvent.ModifierFlags = []
+
     deinit {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
@@ -97,7 +102,88 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
 
     override func mouseDown(with event: NSEvent) {
         onActivate?()
+        cursorClickDownPoint = convert(event.locationInWindow, from: nil)
+        cursorClickCount = event.clickCount
+        cursorClickModifiers = event.modifierFlags
         super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let downPoint = cursorClickDownPoint
+        let clickCount = cursorClickCount
+        let modifiers = cursorClickModifiers
+        defer {
+            cursorClickDownPoint = nil
+            cursorClickCount = 0
+            cursorClickModifiers = []
+        }
+
+        super.mouseUp(with: event)
+
+        guard clickCount == 1,
+              let downPoint,
+              !selectionActive else {
+            return
+        }
+
+        let upPoint = convert(event.locationInWindow, from: nil)
+        guard hypot(upPoint.x - downPoint.x, upPoint.y - downPoint.y) < 4.0 else {
+            return
+        }
+
+        let relevantModifiers = modifiers.intersection([.shift, .control, .option, .command])
+        guard relevantModifiers.isEmpty || relevantModifiers == .option else {
+            return
+        }
+
+        // 仅在终端位于底部实时输入状态时响应点击移动光标，避免翻阅历史日志时误发方向键
+        guard !canScroll || scrollPosition >= 0.999 else {
+            return
+        }
+
+        guard let snapshot = terminalContentSnapshot(region: .viewport, buffer: .active),
+              !snapshot.inputState.isAlternateBuffer,
+              snapshot.inputState.mouseMode == .off else {
+            return
+        }
+
+        let dims = snapshot.inputState.dimensions
+        guard dims.cols > 0, dims.rows > 0, !snapshot.rows.isEmpty else {
+            return
+        }
+
+        let metrics = cellMetrics(for: dims)
+        guard metrics.width > 0, metrics.height > 0 else {
+            return
+        }
+
+        let clickCol = max(0, min(Int(upPoint.x / metrics.width), dims.cols - 1))
+        let clickScreenRow = max(0, min(Int((bounds.height - upPoint.y) / metrics.height), snapshot.rows.count - 1))
+        let cursorScreenRow = snapshot.cursorRow - snapshot.capturedRange.lowerBound
+        guard cursorScreenRow >= 0, cursorScreenRow < snapshot.rows.count else {
+            return
+        }
+
+        let cursorRows = snapshot.rows.map { row in
+            TerminalCursorRow(
+                isWrapped: row.isWrapped,
+                cells: row.cells.map { TerminalSearchCell(text: $0.text, width: $0.width) }
+            )
+        }
+
+        guard let bytes = TerminalCursorClickPlanner.arrowKeyBytes(
+            clickCol: clickCol,
+            clickScreenRow: clickScreenRow,
+            cursorCol: snapshot.cursorColumn,
+            cursorScreenRow: cursorScreenRow,
+            visibleRows: cursorRows,
+            applicationCursor: snapshot.inputState.applicationCursor
+        ) else {
+            return
+        }
+
+        onUserInput?()
+        send(bytes)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -117,10 +203,18 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
                 return event
             }
             self.onUserInput?()
+            let hasMarkedText = self.hasMarkedText()
+            if Self.shouldResetPendingMultiline(
+                keyCode: event.keyCode,
+                modifiers: event.modifierFlags,
+                hasMarkedText: hasMarkedText
+            ) {
+                self.onCommitOrCancelInput?()
+            }
             guard let bytes = Self.commandShortcutBytes(
                 keyCode: event.keyCode,
                 modifiers: event.modifierFlags,
-                hasMarkedText: self.hasMarkedText()
+                hasMarkedText: hasMarkedText
             ) else {
                 return event
             }
@@ -153,6 +247,24 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
         default:
             return nil
         }
+    }
+
+    /// 按下回车提交或 Ctrl+C 中断时，重置待清理的多行命令计数
+    static func shouldResetPendingMultiline(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        hasMarkedText: Bool
+    ) -> Bool {
+        guard !hasMarkedText else { return false }
+        let relevant = modifiers.intersection([.shift, .control, .option, .command])
+        let code = Int(keyCode)
+        if (code == kVK_Return || code == kVK_ANSI_KeypadEnter) && (relevant.isEmpty || relevant == .control) {
+            return true
+        }
+        if code == kVK_ANSI_C && relevant == .control {
+            return true
+        }
+        return false
     }
 
     // MARK: - 查找覆盖层与系统 Find 面板拦截
@@ -254,6 +366,20 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
         lastSyncedViewportRow = viewportRow
         lastSyncedBoundsSize = bounds.size
 
+        let metrics = cellMetrics(for: dims)
+
+        overlay.frame = bounds
+        overlay.matches = currentSearchMatches
+        overlay.activeIndex = currentActiveMatchIndex
+        overlay.viewportRow = viewportRow
+        overlay.visibleRows = dims.rows
+        overlay.cellWidth = metrics.width
+        overlay.cellHeight = metrics.height
+        overlay.isHidden = false
+        overlay.needsDisplay = true
+    }
+
+    private func cellMetrics(for dims: TerminalDimensions) -> (width: CGFloat, height: CGFloat) {
         let optimal = getOptimalFrameSize()
         let reservedScrollerWidth: CGFloat
         if let scroller = subviews.first(where: { $0 is NSScroller }) as? NSScroller,
@@ -266,16 +392,7 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
 
         let cellWidth = dims.cols > 0 ? max(1, (optimal.width - reservedScrollerWidth) / CGFloat(dims.cols)) : 0
         let cellHeight = dims.rows > 0 ? max(1, optimal.height / CGFloat(dims.rows)) : 0
-
-        overlay.frame = bounds
-        overlay.matches = currentSearchMatches
-        overlay.activeIndex = currentActiveMatchIndex
-        overlay.viewportRow = viewportRow
-        overlay.visibleRows = dims.rows
-        overlay.cellWidth = cellWidth
-        overlay.cellHeight = cellHeight
-        overlay.isHidden = false
-        overlay.needsDisplay = true
+        return (cellWidth, cellHeight)
     }
 
     private func startSearchViewportObserversIfNeeded() {
@@ -363,6 +480,9 @@ struct TerminalHostView: NSViewRepresentable {
         }
         focusView.onUserInput = { [weak controller] in
             controller?.markUserInput()
+        }
+        focusView.onCommitOrCancelInput = { [weak controller] in
+            controller?.resetPendingInsertedLines()
         }
         focusView.onOpenSearch = { [weak controller] in
             controller?.openSearch()

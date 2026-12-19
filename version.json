@@ -1,8 +1,8 @@
 {
-  "version": "0.1.10",
-  "build": "202612151006",
-  "sha256": "75de2b63689ab2ec84685874265d8a9b4d6a52681024835ff4b8ee72a72bf900",
-  "dmgURL": "https://github.com/sanhenlei/ShellPad/releases/download/v0.1.10/ShellPad.dmg",
-  "notes": "ShellPad 0.1.10 (build 202612151006)",
-  "publishedAt": "2026-12-15T02:07:06Z"
+  "version": "0.1.12",
+  "build": "202612200007",
+  "sha256": "e4432938f313f68b2a14cbc03ca7f63950cff59300007ff54f2a60a399472caa",
+  "dmgURL": "https://github.com/sanhenlei/ShellPad/releases/download/v0.1.12/ShellPad.dmg",
+  "notes": "ShellPad 0.1.12 (build 202612200007)",
+  "publishedAt": "2026-12-19T16:08:23Z"
 }

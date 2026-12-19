@@ -70,6 +70,10 @@ enum NoteMarkdownHTMLRenderer {
             --tok-number: #057a7a;
             --tok-keyword: #8250df;
             --selection-bg: rgba(9, 105, 218, 0.22);
+            --float-btn-bg: rgba(255, 255, 255, 0.96);
+            --float-btn-hover: #f3f4f6;
+            --float-btn-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+            --success: #1a7f37;
         }
         @media (prefers-color-scheme: dark) {
             :root {
@@ -86,6 +90,10 @@ enum NoteMarkdownHTMLRenderer {
                 --tok-number: #56d4dd;
                 --tok-keyword: #d2a8ff;
                 --selection-bg: rgba(88, 166, 255, 0.28);
+                --float-btn-bg: rgba(38, 42, 48, 0.96);
+                --float-btn-hover: rgba(56, 62, 70, 0.98);
+                --float-btn-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+                --success: #3fb950;
             }
         }
         * {
@@ -233,12 +241,123 @@ enum NoteMarkdownHTMLRenderer {
         .tok-string { color: var(--tok-string); }
         .tok-number { color: var(--tok-number); }
         .tok-keyword { color: var(--tok-keyword); }
+        .selection-copy-btn {
+            position: fixed;
+            z-index: 9999;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            width: 26px;
+            height: 26px;
+            padding: 0;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--float-btn-bg);
+            color: var(--fg);
+            box-shadow: var(--float-btn-shadow);
+            cursor: pointer;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-backdrop-filter: blur(8px);
+            transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+        }
+        .selection-copy-btn:hover {
+            background: var(--float-btn-hover);
+        }
+        .selection-copy-btn.copied {
+            color: var(--success);
+            border-color: var(--success);
+        }
+        .selection-copy-btn svg {
+            width: 14px;
+            height: 14px;
+            display: block;
+            pointer-events: none;
+        }
         </style>
         </head>
         <body>
         <main id="content">\(bodyHTML)</main>
+        <button type="button" id="selection-copy-btn" class="selection-copy-btn" title="复制选中内容" aria-label="复制选中内容">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect>
+                <path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"></path>
+            </svg>
+        </button>
         <script>
+        var COPY_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"></path></svg>';
+        var CHECK_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"></path></svg>';
+        var selectionBtn = document.getElementById('selection-copy-btn');
+        var isDragging = false;
+        var cachedSelectionText = '';
+        var hideTimer = null;
+
+        function hideSelectionBtn() {
+            if (hideTimer) {
+                clearTimeout(hideTimer);
+                hideTimer = null;
+            }
+            if (!selectionBtn) return;
+            selectionBtn.style.display = 'none';
+            selectionBtn.classList.remove('copied');
+            selectionBtn.innerHTML = COPY_ICON;
+            cachedSelectionText = '';
+        }
+
+        function updateSelectionBtn() {
+            if (!selectionBtn || isDragging) return;
+            var sel = window.getSelection();
+            if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+                hideSelectionBtn();
+                return;
+            }
+            var text = sel.toString();
+            if (!text || text.length === 0) {
+                hideSelectionBtn();
+                return;
+            }
+            var range = sel.getRangeAt(0);
+            var rect = range.getBoundingClientRect();
+            if ((!rect || (rect.width === 0 && rect.height === 0))) {
+                var rects = range.getClientRects();
+                if (!rects || rects.length === 0) {
+                    hideSelectionBtn();
+                    return;
+                }
+                rect = rects[0];
+            }
+            if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+                hideSelectionBtn();
+                return;
+            }
+            cachedSelectionText = text;
+            var btnSize = 26;
+            var marginX = 8;
+            var marginY = 6;
+            var top = rect.top - btnSize - 6;
+            if (top < marginY) {
+                top = rect.bottom + 6;
+            }
+            var maxTop = Math.max(marginY, window.innerHeight - btnSize - marginY);
+            top = Math.min(Math.max(top, marginY), maxTop);
+
+            var left = rect.right - btnSize;
+            var maxLeft = Math.max(marginX, window.innerWidth - btnSize - marginX);
+            left = Math.min(Math.max(left, marginX), maxLeft);
+
+            if (hideTimer) {
+                clearTimeout(hideTimer);
+                hideTimer = null;
+            }
+            selectionBtn.classList.remove('copied');
+            selectionBtn.innerHTML = COPY_ICON;
+            selectionBtn.style.left = left + 'px';
+            selectionBtn.style.top = top + 'px';
+            selectionBtn.style.display = 'flex';
+        }
+
         window.__setContent = function(html, resetScroll) {
+            hideSelectionBtn();
             var el = document.getElementById('content');
             if (el) {
                 el.innerHTML = html;
@@ -247,6 +366,63 @@ enum NoteMarkdownHTMLRenderer {
                 window.scrollTo(0, 0);
             }
         };
+
+        if (selectionBtn) {
+            selectionBtn.addEventListener('mousedown', function(event) {
+                event.preventDefault();
+                event.stopPropagation();
+            });
+            selectionBtn.addEventListener('click', function(event) {
+                event.preventDefault();
+                event.stopPropagation();
+                var sel = window.getSelection();
+                var text = (sel && !sel.isCollapsed) ? sel.toString() : cachedSelectionText;
+                if (!text) return;
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.copyCode) {
+                    window.webkit.messageHandlers.copyCode.postMessage(text);
+                }
+                selectionBtn.classList.add('copied');
+                selectionBtn.innerHTML = CHECK_ICON;
+                if (hideTimer) clearTimeout(hideTimer);
+                hideTimer = setTimeout(function() {
+                    hideSelectionBtn();
+                }, 700);
+            });
+        }
+
+        document.addEventListener('mousedown', function(event) {
+            if (event.target.closest && event.target.closest('#selection-copy-btn')) return;
+            isDragging = true;
+            hideSelectionBtn();
+        });
+        document.addEventListener('mouseup', function(event) {
+            if (event.target.closest && event.target.closest('#selection-copy-btn')) return;
+            isDragging = false;
+            setTimeout(updateSelectionBtn, 0);
+        });
+        document.addEventListener('keyup', function() {
+            setTimeout(updateSelectionBtn, 0);
+        });
+        document.addEventListener('selectionchange', function() {
+            if (isDragging) return;
+            var sel = window.getSelection();
+            if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !sel.toString()) {
+                hideSelectionBtn();
+            } else {
+                updateSelectionBtn();
+            }
+        });
+        window.addEventListener('scroll', function() {
+            if (selectionBtn && selectionBtn.style.display === 'flex') {
+                updateSelectionBtn();
+            }
+        }, true);
+        window.addEventListener('resize', function() {
+            if (selectionBtn && selectionBtn.style.display === 'flex') {
+                updateSelectionBtn();
+            }
+        });
+
         document.addEventListener('click', function(event) {
             var btn = event.target.closest('.code-copy-btn');
             if (!btn) return;

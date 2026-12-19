@@ -67,6 +67,8 @@ final class TerminalController: ObservableObject {
     private var isShuttingDown = false
     /// 上次用户键盘或命令注入的时间（用于空闲 NUL 心跳防重）
     private var lastUserInputDate = Date()
+    /// 最近一次通过括号粘贴填入、尚未执行的待定多行命令行数（用于替换整块多行命令）
+    private(set) var pendingInsertedLineCount: Int = 1
     nonisolated(unsafe) private var reconnectTimer: Timer?
     nonisolated(unsafe) private var antiIdleTimer: Timer?
     nonisolated(unsafe) private var searchRefreshTask: Task<Void, Never>?
@@ -254,6 +256,7 @@ final class TerminalController: ObservableObject {
         remoteConnectionState = .connected
         sessionStartDate = Date()
         lastUserInputDate = Date()
+        pendingInsertedLineCount = 1
         cleanupAskPass()
 
         if let remoteHost {
@@ -330,6 +333,7 @@ final class TerminalController: ObservableObject {
         searchRefreshTask?.cancel()
         searchRefreshTask = nil
         appliedAppearanceKey = nil
+        pendingInsertedLineCount = 1
         cleanupAskPass()
         terminalView?.terminate()
         terminalView = nil
@@ -548,14 +552,34 @@ final class TerminalController: ObservableObject {
         }
     }
 
-    /// 注入命令：Ctrl+U（\\u{15}）清掉半输入行。
+    /// 重置待清理的多行命令计数（用户在终端按回车提交或 Ctrl+C 中断后调用）
+    func resetPendingInsertedLines() {
+        pendingInsertedLineCount = 1
+    }
+
+    /// 统计命令文本在编辑器中占用的行数（换行符归一化后为换行数 + 1，至少为 1）
+    static func lineCount(of command: String) -> Int {
+        let normalized = command
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return normalized.filter { $0 == "\n" }.count + 1
+    }
+
+    /// 注入命令：Ctrl+U（\\u{15}）清掉半输入行；若上一条是括号粘贴填入的多行命令，
+    /// 则重复 Backspace + Ctrl+U 逐行清空整个缓冲块。
     /// shell 开启括号粘贴模式（zsh/bash5 默认开启）时用 ESC[200~…ESC[201~ 包裹：
     /// 多行命令整体进入编辑缓冲（换行不触发执行），一次回车由 shell 完整解析，
     /// for 循环等跨行语法正确；未开启时退回逐字符注入（行为与旧版一致）。
     func insertCommand(_ command: String, executeNow: Bool) {
         markUserInput()
         let bracketed = terminalView?.terminalStateSnapshot().bracketedPasteMode ?? false
-        send(text: Self.insertionPayload(command: command, executeNow: executeNow, bracketedPaste: bracketed))
+        send(text: Self.insertionPayload(
+            command: command,
+            executeNow: executeNow,
+            bracketedPaste: bracketed,
+            clearLineCount: pendingInsertedLineCount
+        ))
+        pendingInsertedLineCount = (!executeNow && bracketed) ? Self.lineCount(of: command) : 1
         focusTerminal()
         // 若刚从变量输入 sheet 关闭触发，延迟一帧确保 sheet 收起后焦点不被窗口抢走
         if terminalView?.window?.attachedSheet != nil {
@@ -565,8 +589,14 @@ final class TerminalController: ObservableObject {
         }
     }
 
-    static func insertionPayload(command: String, executeNow: Bool, bracketedPaste: Bool) -> String {
-        var payload = "\u{15}"
+    static func insertionPayload(
+        command: String,
+        executeNow: Bool,
+        bracketedPaste: Bool,
+        clearLineCount: Int = 1
+    ) -> String {
+        let lines = max(1, clearLineCount)
+        var payload = "\u{15}" + String(repeating: "\u{7f}\u{15}", count: lines - 1)
         if bracketedPaste {
             payload += "\u{1b}[200~" + command + "\u{1b}[201~"
         } else {

@@ -52,6 +52,14 @@ final class NoteMarkdownHTMLRendererTests: XCTestCase {
         XCTAssertTrue(doc.contains("-webkit-user-select: text"))
     }
 
+    func testDocumentIncludesSelectionCopyButtonAndScript() {
+        let doc = NoteMarkdownHTMLRenderer.renderDocumentHTML(bodyHTML: "<p>hello world</p>")
+        XCTAssertTrue(doc.contains("id=\"selection-copy-btn\""))
+        XCTAssertTrue(doc.contains("window.getSelection()"))
+        XCTAssertTrue(doc.contains("selectionchange"))
+        XCTAssertTrue(doc.contains("copyCode.postMessage"))
+    }
+
     @MainActor
     func testNotePreviewWidthDefaultsAndClamping() {
         let suiteName = "NotePreviewWidthTest-\(UUID().uuidString)"

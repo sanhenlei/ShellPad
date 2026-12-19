@@ -1,3 +1,6 @@
+import AppKit
+import Carbon.HIToolbox
+import SwiftTerm
 import XCTest
 @testable import ShellPad
 
@@ -28,6 +31,66 @@ final class InsertionPayloadTests: XCTestCase {
         let fillOnly = TerminalController.insertionPayload(
             command: "echo hi", executeNow: false, bracketedPaste: false)
         XCTAssertEqual(fillOnly, "\u{15}echo hi")
+    }
+
+    func testClearLineCountGeneratesMultilineClearPrefix() {
+        XCTAssertEqual(
+            TerminalController.insertionPayload(
+                command: "ls", executeNow: false, bracketedPaste: true, clearLineCount: 1),
+            "\u{15}\u{1b}[200~ls\u{1b}[201~"
+        )
+        XCTAssertEqual(
+            TerminalController.insertionPayload(
+                command: "ls", executeNow: false, bracketedPaste: true, clearLineCount: 3),
+            "\u{15}\u{7f}\u{15}\u{7f}\u{15}\u{1b}[200~ls\u{1b}[201~"
+        )
+    }
+
+    func testLineCountCountsUnixWindowsAndTrailingNewlines() {
+        XCTAssertEqual(TerminalController.lineCount(of: "echo hi"), 1)
+        XCTAssertEqual(TerminalController.lineCount(of: "a\nb\nc"), 3)
+        XCTAssertEqual(TerminalController.lineCount(of: "a\nb\nc\n"), 4)
+        XCTAssertEqual(TerminalController.lineCount(of: "a\r\nb\r\nc"), 3)
+    }
+
+    func testControllerTracksAndResetsPendingMultilineCount() {
+        let controller = TerminalController()
+        let view = FocusAwareTerminalView(
+            frame: NSRect(x: 0, y: 0, width: 640, height: 320),
+            font: nil,
+            options: TerminalOptions()
+        )
+        controller.attach(view)
+        defer { controller.shutdownSession() }
+
+        // 开启 bracketed paste 模式（DECSET 2004）
+        view.feed(text: "\u{1b}[?2004h")
+        XCTAssertEqual(controller.pendingInsertedLineCount, 1)
+
+        controller.insertCommand("echo 1\necho 2\necho 3", executeNow: false)
+        XCTAssertEqual(controller.pendingInsertedLineCount, 3)
+
+        controller.insertCommand("echo single", executeNow: false)
+        XCTAssertEqual(controller.pendingInsertedLineCount, 1)
+
+        controller.insertCommand("echo a\necho b", executeNow: false)
+        XCTAssertEqual(controller.pendingInsertedLineCount, 2)
+        controller.resetPendingInsertedLines()
+        XCTAssertEqual(controller.pendingInsertedLineCount, 1)
+
+        controller.insertCommand("echo a\necho b", executeNow: true)
+        XCTAssertEqual(controller.pendingInsertedLineCount, 1)
+
+        XCTAssertTrue(FocusAwareTerminalView.shouldResetPendingMultiline(
+            keyCode: UInt16(kVK_Return), modifiers: [], hasMarkedText: false))
+        XCTAssertTrue(FocusAwareTerminalView.shouldResetPendingMultiline(
+            keyCode: UInt16(kVK_ANSI_KeypadEnter), modifiers: [], hasMarkedText: false))
+        XCTAssertTrue(FocusAwareTerminalView.shouldResetPendingMultiline(
+            keyCode: UInt16(kVK_ANSI_C), modifiers: [.control], hasMarkedText: false))
+        XCTAssertFalse(FocusAwareTerminalView.shouldResetPendingMultiline(
+            keyCode: UInt16(kVK_Return), modifiers: [], hasMarkedText: true))
+        XCTAssertFalse(FocusAwareTerminalView.shouldResetPendingMultiline(
+            keyCode: UInt16(kVK_ANSI_A), modifiers: [], hasMarkedText: false))
     }
 }
 

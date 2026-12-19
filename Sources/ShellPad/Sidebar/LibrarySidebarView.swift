@@ -764,7 +764,7 @@ struct CommandRow: View {
     }
 }
 
-/// 笔记行：保持双击打开编辑器，右侧悬停显示预览与编辑按钮
+/// 笔记行：双击在右侧预览查看，右侧悬停显示预览与编辑按钮
 struct NoteRow: View {
     let file: LibraryFile
     let previewText: String
@@ -836,7 +836,7 @@ struct NoteRow: View {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { onEdit() }
+        .onTapGesture(count: 2) { onPreview() }
         .onHover { hovering in
             withAnimation(PadStyle.hoverTransition) { self.hovering = hovering }
         }
