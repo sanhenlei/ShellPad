@@ -61,4 +61,52 @@ final class TerminalShortcutTests: XCTestCase {
             )
         )
     }
+
+    func testSelectionKeyActionClassification() {
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_Delete), modifiers: [], characters: "\u{7f}", hasMarkedText: false),
+            .deleteOnly
+        )
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_ForwardDelete), modifiers: [], characters: nil, hasMarkedText: false),
+            .deleteOnly
+        )
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_ANSI_A), modifiers: [], characters: "a", hasMarkedText: false),
+            .replaceBeforeTyping
+        )
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_ANSI_A), modifiers: [], characters: "中", hasMarkedText: false),
+            .replaceBeforeTyping
+        )
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_ANSI_C), modifiers: [.command], characters: "c", hasMarkedText: false),
+            .none
+        )
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_ANSI_A), modifiers: [], characters: "a", hasMarkedText: true),
+            .none
+        )
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_LeftArrow), modifiers: [], characters: nil, hasMarkedText: false),
+            .clearTracking
+        )
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_Return), modifiers: [], characters: "\r", hasMarkedText: false),
+            .clearTracking
+        )
+        XCTAssertEqual(
+            FocusAwareTerminalView.selectionKeyAction(
+                keyCode: UInt16(kVK_ANSI_C), modifiers: [.control], characters: "\u{03}", hasMarkedText: false),
+            .clearTracking
+        )
+    }
 }

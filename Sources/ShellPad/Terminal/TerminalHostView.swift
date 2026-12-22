@@ -90,6 +90,16 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
     private var cursorClickCount: Int = 0
     private var cursorClickModifiers: NSEvent.ModifierFlags = []
 
+    private struct PendingEditableSelection {
+        let anchorCol: Int
+        let anchorScreenRow: Int
+        let extentCol: Int
+        let extentScreenRow: Int
+        let cursorRow: Int
+        let text: String
+    }
+    private var pendingEditableSelection: PendingEditableSelection?
+
     deinit {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
@@ -102,6 +112,7 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
 
     override func mouseDown(with event: NSEvent) {
         onActivate?()
+        pendingEditableSelection = nil
         cursorClickDownPoint = convert(event.locationInWindow, from: nil)
         cursorClickCount = event.clickCount
         cursorClickModifiers = event.modifierFlags
@@ -120,13 +131,50 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
 
         super.mouseUp(with: event)
 
-        guard clickCount == 1,
-              let downPoint,
-              !selectionActive else {
+        let upPoint = convert(event.locationInWindow, from: nil)
+
+        // 若刚完成拖拽选区或双击选词，记录选区上下文以便下次输入/退格/粘贴直接替换
+        if selectionActive {
+            pendingEditableSelection = nil
+            guard let downPoint,
+                  !canScroll || scrollPosition >= 0.999,
+                  let snapshot = terminalContentSnapshot(region: .viewport, buffer: .active),
+                  !snapshot.inputState.isAlternateBuffer,
+                  snapshot.inputState.mouseMode == .off,
+                  let selected = getSelection(),
+                  !selected.isEmpty,
+                  !selected.contains("\n"),
+                  !selected.contains("\r") else {
+                return
+            }
+            let dims = snapshot.inputState.dimensions
+            guard dims.cols > 0, dims.rows > 0, !snapshot.rows.isEmpty else { return }
+            let metrics = cellMetrics(for: dims)
+            guard metrics.width > 0, metrics.height > 0 else { return }
+
+            let anchorCol = max(0, min(Int(downPoint.x / metrics.width), dims.cols - 1))
+            let anchorScreenRow = max(0, min(Int((bounds.height - downPoint.y) / metrics.height), snapshot.rows.count - 1))
+            let extentCol = max(0, min(Int(upPoint.x / metrics.width), dims.cols - 1))
+            let extentScreenRow = max(0, min(Int((bounds.height - upPoint.y) / metrics.height), snapshot.rows.count - 1))
+
+            pendingEditableSelection = PendingEditableSelection(
+                anchorCol: anchorCol,
+                anchorScreenRow: anchorScreenRow,
+                extentCol: extentCol,
+                extentScreenRow: extentScreenRow,
+                cursorRow: snapshot.cursorRow,
+                text: selected
+            )
             return
         }
 
-        let upPoint = convert(event.locationInWindow, from: nil)
+        pendingEditableSelection = nil
+
+        guard clickCount == 1,
+              let downPoint else {
+            return
+        }
+
         guard hypot(upPoint.x - downPoint.x, upPoint.y - downPoint.y) < 4.0 else {
             return
         }
@@ -191,7 +239,14 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
         super.rightMouseDown(with: event)
     }
 
-    /// 安装局部按键监听：仅当当前终端视图为 keyWindow 的 firstResponder 时拦截纯 Command 行编辑快捷键
+    override func paste(_ sender: Any) {
+        if selectionActive && pendingEditableSelection != nil {
+            _ = consumeEditableSelectionIfValid()
+        }
+        super.paste(sender)
+    }
+
+    /// 安装局部按键监听：仅当当前终端视图为 keyWindow 的 firstResponder 时拦截纯 Command 行编辑快捷键与选区替换
     func installKeyMonitorIfNeeded() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -210,6 +265,25 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
                 hasMarkedText: hasMarkedText
             ) {
                 self.onCommitOrCancelInput?()
+            }
+            if self.selectionActive && self.pendingEditableSelection != nil {
+                switch Self.selectionKeyAction(
+                    keyCode: event.keyCode,
+                    modifiers: event.modifierFlags,
+                    characters: event.characters,
+                    hasMarkedText: hasMarkedText
+                ) {
+                case .deleteOnly:
+                    if self.consumeEditableSelectionIfValid() {
+                        return nil
+                    }
+                case .replaceBeforeTyping:
+                    _ = self.consumeEditableSelectionIfValid()
+                case .clearTracking:
+                    self.pendingEditableSelection = nil
+                case .none:
+                    break
+                }
             }
             guard let bytes = Self.commandShortcutBytes(
                 keyCode: event.keyCode,
@@ -265,6 +339,101 @@ final class FocusAwareTerminalView: LocalProcessTerminalView {
             return true
         }
         return false
+    }
+
+    enum SelectionKeyAction: Equatable {
+        case none
+        case deleteOnly
+        case replaceBeforeTyping
+        case clearTracking
+    }
+
+    /// 分类终端存在待替换选区时的按键意图（保留 ⌘ 快捷键与中文输入法组合态）
+    static func selectionKeyAction(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        characters: String?,
+        hasMarkedText: Bool
+    ) -> SelectionKeyAction {
+        guard !hasMarkedText else { return .none }
+        let relevant = modifiers.intersection([.shift, .control, .option, .command])
+        if relevant.contains(.command) {
+            return .none
+        }
+        if relevant.contains(.control) {
+            return .clearTracking
+        }
+        let code = Int(keyCode)
+        if (code == kVK_Delete || code == kVK_ForwardDelete) && !relevant.contains(.option) {
+            return .deleteOnly
+        }
+        let navigationOrControlKeys: Set<Int> = [
+            kVK_Escape, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Tab,
+            kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
+            kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown,
+            kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8,
+            kVK_F9, kVK_F10, kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15,
+            kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20,
+        ]
+        if navigationOrControlKeys.contains(code) {
+            return .clearTracking
+        }
+        if let chars = characters,
+           let scalar = chars.unicodeScalars.first,
+           scalar.value >= 0x20,
+           scalar.value != 0x7F,
+           !(0xF700...0xF8FF).contains(scalar.value) {
+            return .replaceBeforeTyping
+        }
+        return .none
+    }
+
+    private func consumeEditableSelectionIfValid() -> Bool {
+        guard selectionActive,
+              let pending = pendingEditableSelection,
+              !canScroll || scrollPosition >= 0.999,
+              let currentSelected = getSelection(),
+              currentSelected == pending.text,
+              let snapshot = terminalContentSnapshot(region: .viewport, buffer: .active),
+              !snapshot.inputState.isAlternateBuffer,
+              snapshot.inputState.mouseMode == .off,
+              snapshot.cursorRow == pending.cursorRow else {
+            pendingEditableSelection = nil
+            return false
+        }
+
+        let cursorScreenRow = snapshot.cursorRow - snapshot.capturedRange.lowerBound
+        guard cursorScreenRow >= 0, cursorScreenRow < snapshot.rows.count else {
+            pendingEditableSelection = nil
+            return false
+        }
+
+        let cursorRows = snapshot.rows.map { row in
+            TerminalCursorRow(
+                isWrapped: row.isWrapped,
+                cells: row.cells.map { TerminalSearchCell(text: $0.text, width: $0.width) }
+            )
+        }
+
+        guard let bytes = TerminalCursorClickPlanner.deleteSelectionBytes(
+            selectedText: pending.text,
+            anchorCol: pending.anchorCol,
+            anchorScreenRow: pending.anchorScreenRow,
+            extentCol: pending.extentCol,
+            extentScreenRow: pending.extentScreenRow,
+            cursorCol: snapshot.cursorColumn,
+            cursorScreenRow: cursorScreenRow,
+            visibleRows: cursorRows,
+            applicationCursor: snapshot.inputState.applicationCursor
+        ) else {
+            pendingEditableSelection = nil
+            return false
+        }
+
+        selectNone()
+        pendingEditableSelection = nil
+        send(bytes)
+        return true
     }
 
     // MARK: - 查找覆盖层与系统 Find 面板拦截

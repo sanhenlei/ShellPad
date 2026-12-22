@@ -133,6 +133,188 @@ public enum TerminalCursorClickPlanner {
         return bytes
     }
 
+    /// 计算删除当前输入逻辑行内选区所需的控制字节（先用左右方向键移到选区末尾，再发对应次数 0x7F 退格，使光标精准停在选区起点）。
+    /// 若选区不在当前光标逻辑行内、包含换行或无法在鼠标锚点附近精确匹配 `selectedText`，返回 nil（不执行删除）。
+    public static func deleteSelectionBytes(
+        selectedText: String,
+        anchorCol: Int,
+        anchorScreenRow: Int,
+        extentCol: Int,
+        extentScreenRow: Int,
+        cursorCol: Int,
+        cursorScreenRow: Int,
+        visibleRows: [TerminalCursorRow],
+        applicationCursor: Bool,
+        maxSteps: Int = defaultMaxSteps
+    ) -> [UInt8]? {
+        guard maxSteps > 0,
+              !selectedText.isEmpty,
+              !selectedText.contains("\n"),
+              !selectedText.contains("\r"),
+              cursorCol >= 0,
+              anchorCol >= 0,
+              extentCol >= 0,
+              cursorScreenRow >= 0, cursorScreenRow < visibleRows.count,
+              anchorScreenRow >= 0, anchorScreenRow < visibleRows.count,
+              extentScreenRow >= 0, extentScreenRow < visibleRows.count else {
+            return nil
+        }
+
+        // 计算包含当前光标的连续软换行逻辑行范围
+        var logicalStart = cursorScreenRow
+        while logicalStart > 0 && visibleRows[logicalStart].isWrapped {
+            logicalStart -= 1
+        }
+        var logicalEnd = cursorScreenRow
+        while logicalEnd + 1 < visibleRows.count && visibleRows[logicalEnd + 1].isWrapped {
+            logicalEnd += 1
+        }
+
+        // 仅允许替换/删除当前输入逻辑行内的选区，防止误删历史输出
+        guard anchorScreenRow >= logicalStart, anchorScreenRow <= logicalEnd,
+              extentScreenRow >= logicalStart, extentScreenRow <= logicalEnd else {
+            return nil
+        }
+
+        var logicalChars: [String] = []
+        var cursorStep: Int?
+        var anchorStep: Int?
+        var extentStep: Int?
+        var runningSteps = 0
+
+        for rowIdx in logicalStart...logicalEnd {
+            let row = visibleRows[rowIdx]
+            let isLast = (rowIdx == logicalEnd)
+            let nextRowFirstWidth: Int = (!isLast && !visibleRows[rowIdx + 1].cells.isEmpty)
+                ? visibleRows[rowIdx + 1].cells[0].width
+                : 1
+
+            let rowEndLimit = rowEndCellLimit(
+                for: row,
+                isLast: isLast,
+                nextRowFirstWidth: nextRowFirstWidth,
+                forceIncludeUpTo: max(
+                    rowIdx == cursorScreenRow ? cursorCol : 0,
+                    max(
+                        rowIdx == anchorScreenRow ? anchorCol : 0,
+                        rowIdx == extentScreenRow ? extentCol : 0
+                    )
+                )
+            )
+
+            var activeSteps = runningSteps
+            var col = 0
+            while col < rowEndLimit {
+                let cellWidth: Int
+                let cellText: String
+                if col < row.cells.count {
+                    cellWidth = row.cells[col].width
+                    cellText = row.cells[col].text
+                } else {
+                    cellWidth = 1
+                    cellText = ""
+                }
+
+                let cellStep = (cellWidth == 0 && activeSteps > runningSteps) ? (activeSteps - 1) : activeSteps
+                if rowIdx == cursorScreenRow && col == cursorCol {
+                    cursorStep = cellStep
+                }
+                if rowIdx == anchorScreenRow && col == anchorCol {
+                    anchorStep = cellStep
+                }
+                if rowIdx == extentScreenRow && col == extentCol {
+                    extentStep = cellStep
+                }
+
+                if cellWidth != 0 {
+                    logicalChars.append((cellText.isEmpty || cellText == "\u{0}") ? " " : cellText)
+                    activeSteps += 1
+                }
+                col += 1
+            }
+
+            if rowIdx == cursorScreenRow && cursorStep == nil {
+                cursorStep = activeSteps
+            }
+            if rowIdx == anchorScreenRow && anchorStep == nil {
+                anchorStep = activeSteps
+            }
+            if rowIdx == extentScreenRow && extentStep == nil {
+                extentStep = activeSteps
+            }
+            runningSteps = activeSteps
+        }
+
+        guard let from = cursorStep,
+              let aStep = anchorStep,
+              let eStep = extentStep else {
+            return nil
+        }
+
+        let targetChars = selectedText.map { String($0) }
+        let targetLen = targetChars.count
+        guard targetLen > 0, targetLen <= logicalChars.count else {
+            return nil
+        }
+
+        var candidates: [(start: Int, end: Int)] = []
+        for start in 0...(logicalChars.count - targetLen) {
+            var matched = true
+            for offset in 0..<targetLen {
+                if logicalChars[start + offset] != targetChars[offset] {
+                    matched = false
+                    break
+                }
+            }
+            if matched {
+                candidates.append((start: start, end: start + targetLen))
+            }
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        let minRef = min(aStep, eStep)
+        let maxRef = max(aStep, eStep)
+        let chosen: (start: Int, end: Int)?
+        if minRef != maxRef {
+            // 拖拽选区：选择与鼠标起止锚点总误差最小且不超过 4 的候选区间
+            chosen = candidates
+                .map { ($0, abs($0.start - minRef) + abs($0.end - maxRef)) }
+                .filter { $0.1 <= 4 }
+                .min(by: { $0.1 < $1.1 })?.0
+        } else {
+            // 双击选词：选择包含鼠标点击点的最近候选区间
+            chosen = candidates
+                .filter { $0.start <= aStep && aStep <= $0.end }
+                .min(by: {
+                    let c0 = abs(($0.start + $0.end) - 2 * aStep)
+                    let c1 = abs(($1.start + $1.end) - 2 * aStep)
+                    return c0 < c1
+                })
+        }
+
+        guard let match = chosen else { return nil }
+
+        let moveDelta = match.end - from
+        let moveSteps = min(abs(moveDelta), maxSteps)
+        let deleteSteps = min(match.end - match.start, maxSteps)
+        let lead: UInt8 = applicationCursor ? 0x4F : 0x5B
+        let dir: UInt8 = moveDelta > 0 ? 0x43 : 0x44
+
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(moveSteps * 3 + deleteSteps)
+        if moveSteps > 0 {
+            for _ in 0..<moveSteps {
+                bytes.append(0x1B)
+                bytes.append(lead)
+                bytes.append(dir)
+            }
+        }
+        if deleteSteps > 0 {
+            bytes.append(contentsOf: repeatElement(0x7F, count: deleteSteps))
+        }
+        return bytes.isEmpty ? nil : bytes
+    }
+
     private static func isBlank(_ cell: TerminalSearchCell) -> Bool {
         cell.text.isEmpty || cell.text == "\u{0}"
     }

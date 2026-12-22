@@ -158,4 +158,124 @@ final class TerminalCursorClickPlannerTests: XCTestCase {
         )
         XCTAssertEqual(rightAcrossWrap, repeatArrow(0x43, appCursor: false, count: 5))
     }
+
+    func testDeleteSelectionBytesSameRowDragAndDoubleClick() {
+        // "$ echo hello world" (len 18), 光标在末尾 col=18
+        let rows = [makeRow("$ echo hello world", padToCols: 30)]
+
+        // 拖拽选中 "hello" (cols 7..12): 从 col=18 左移 6 步到 col=12，再发 5 次 0x7F
+        let dragBytes = TerminalCursorClickPlanner.deleteSelectionBytes(
+            selectedText: "hello",
+            anchorCol: 7,
+            anchorScreenRow: 0,
+            extentCol: 12,
+            extentScreenRow: 0,
+            cursorCol: 18,
+            cursorScreenRow: 0,
+            visibleRows: rows,
+            applicationCursor: false
+        )
+        XCTAssertEqual(dragBytes, repeatArrow(0x44, appCursor: false, count: 6) + Array(repeating: 0x7F, count: 5))
+
+        // 双击选词 "hello"（起止锚点都在 col=9）
+        let doubleClickBytes = TerminalCursorClickPlanner.deleteSelectionBytes(
+            selectedText: "hello",
+            anchorCol: 9,
+            anchorScreenRow: 0,
+            extentCol: 9,
+            extentScreenRow: 0,
+            cursorCol: 18,
+            cursorScreenRow: 0,
+            visibleRows: rows,
+            applicationCursor: true
+        )
+        XCTAssertEqual(doubleClickBytes, repeatArrow(0x44, appCursor: true, count: 6) + Array(repeating: 0x7F, count: 5))
+
+        // 中文宽字符选区："$ 中文ab" -> $(0) ' '(1) 中(2,3) 文(4,5) a(6) b(7), 末尾 col=8 (step=6)
+        // 选中 "中文" (steps 2..4)：从 step=6 左移 2 步到 step=4，再发 2 次 0x7F
+        let cnRows = [makeRow("$ 中文ab", padToCols: 20)]
+        let cnBytes = TerminalCursorClickPlanner.deleteSelectionBytes(
+            selectedText: "中文",
+            anchorCol: 2,
+            anchorScreenRow: 0,
+            extentCol: 5,
+            extentScreenRow: 0,
+            cursorCol: 8,
+            cursorScreenRow: 0,
+            visibleRows: cnRows,
+            applicationCursor: false
+        )
+        XCTAssertEqual(cnBytes, repeatArrow(0x44, appCursor: false, count: 2) + [0x7F, 0x7F])
+
+        // 跨软换行选区：row0="0123456789", row1="abcdef" (wrapped), 光标在 row1 col=6 (step=16)
+        // 选中 "89ab" (steps 8..12)：从 step=16 左移 4 步到 step=12，再发 4 次 0x7F
+        let wrapRows = [
+            makeRow("0123456789", isWrapped: false),
+            makeRow("abcdef", isWrapped: true, padToCols: 10),
+        ]
+        let wrapBytes = TerminalCursorClickPlanner.deleteSelectionBytes(
+            selectedText: "89ab",
+            anchorCol: 8,
+            anchorScreenRow: 0,
+            extentCol: 2,
+            extentScreenRow: 1,
+            cursorCol: 6,
+            cursorScreenRow: 1,
+            visibleRows: wrapRows,
+            applicationCursor: false
+        )
+        XCTAssertEqual(wrapBytes, repeatArrow(0x44, appCursor: false, count: 4) + Array(repeating: 0x7F, count: 4))
+    }
+
+    func testDeleteSelectionBytesIgnoresHistoryOrMismatchedSelection() {
+        let rows = [
+            makeRow("history line", isWrapped: false, padToCols: 20),
+            makeRow("$ echo abc", isWrapped: false, padToCols: 20),
+        ]
+
+        // 历史行
+        XCTAssertNil(
+            TerminalCursorClickPlanner.deleteSelectionBytes(
+                selectedText: "history",
+                anchorCol: 0,
+                anchorScreenRow: 0,
+                extentCol: 7,
+                extentScreenRow: 0,
+                cursorCol: 10,
+                cursorScreenRow: 1,
+                visibleRows: rows,
+                applicationCursor: false
+            )
+        )
+
+        // 包含换行符
+        XCTAssertNil(
+            TerminalCursorClickPlanner.deleteSelectionBytes(
+                selectedText: "echo\nabc",
+                anchorCol: 2,
+                anchorScreenRow: 1,
+                extentCol: 9,
+                extentScreenRow: 1,
+                cursorCol: 10,
+                cursorScreenRow: 1,
+                visibleRows: rows,
+                applicationCursor: false
+            )
+        )
+
+        // 文本不匹配
+        XCTAssertNil(
+            TerminalCursorClickPlanner.deleteSelectionBytes(
+                selectedText: "xyz",
+                anchorCol: 2,
+                anchorScreenRow: 1,
+                extentCol: 5,
+                extentScreenRow: 1,
+                cursorCol: 10,
+                cursorScreenRow: 1,
+                visibleRows: rows,
+                applicationCursor: false
+            )
+        )
+    }
 }
