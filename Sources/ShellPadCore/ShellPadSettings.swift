@@ -16,6 +16,8 @@ public final class ShellPadSettings: ObservableObject {
         static let filePanelVisible = "shellpad.filePanel.visible"
         static let filePanelBookmarks = "shellpad.filePanel.bookmarks"
         static let filePanelRemoteBookmarks = "shellpad.filePanel.remoteBookmarks"
+        static let favoriteDirectoryPaths = "shellpad.favoriteDirectories.paths"
+        static let favoriteDirectoriesCollapsed = "shellpad.favoriteDirectories.collapsed"
         static let sidebarWidth = "shellpad.sidebar.width"
         static let notePreviewWidth = "shellpad.notePreview.width"
         static let autoCheckUpdates = "shellpad.update.autoCheck"
@@ -87,6 +89,24 @@ public final class ShellPadSettings: ObservableObject {
         didSet {
             if let data = try? JSONEncoder().encode(filePanelRemoteBookmarks) {
                 defaults.set(data, forKey: Keys.filePanelRemoteBookmarks)
+            }
+        }
+    }
+
+    /// 常用目录（路径页签）一级目录路径列表（有序，本机独立存储）
+    @Published public var favoriteDirectoryPaths: [String] {
+        didSet {
+            if let data = try? JSONEncoder().encode(favoriteDirectoryPaths) {
+                defaults.set(data, forKey: Keys.favoriteDirectoryPaths)
+            }
+        }
+    }
+
+    /// 常用目录中处于折叠状态的一级目录路径
+    @Published public var favoriteDirectoriesCollapsed: [String] {
+        didSet {
+            if let data = try? JSONEncoder().encode(favoriteDirectoriesCollapsed) {
+                defaults.set(data, forKey: Keys.favoriteDirectoriesCollapsed)
             }
         }
     }
@@ -170,6 +190,18 @@ public final class ShellPadSettings: ObservableObject {
             filePanelRemoteBookmarks = map
         } else {
             filePanelRemoteBookmarks = [:]
+        }
+        if let data = defaults.data(forKey: Keys.favoriteDirectoryPaths),
+           let list = try? JSONDecoder().decode([String].self, from: data) {
+            favoriteDirectoryPaths = list
+        } else {
+            favoriteDirectoryPaths = []
+        }
+        if let data = defaults.data(forKey: Keys.favoriteDirectoriesCollapsed),
+           let list = try? JSONDecoder().decode([String].self, from: data) {
+            favoriteDirectoriesCollapsed = list
+        } else {
+            favoriteDirectoriesCollapsed = []
         }
         let storedSidebarWidth = defaults.double(forKey: Keys.sidebarWidth)
         sidebarWidth = Self.sidebarWidthRange.contains(storedSidebarWidth) ? storedSidebarWidth : 252

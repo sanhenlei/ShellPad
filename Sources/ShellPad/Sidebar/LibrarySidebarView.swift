@@ -1,16 +1,22 @@
 import ShellPadCore
 import SwiftUI
 
-/// 左侧资料库面板：命令/笔记两个页签切换浏览、搜索、发送到终端
+/// 左侧资料库面板：路径（仅本地终端可见，默认激活）/ 命令 / 笔记切换浏览、搜索、发送到终端
 struct LibrarySidebarView: View {
     @ObservedObject var store: LibraryStore
+    @ObservedObject private var favoriteStore = FavoriteDirectoriesStore.shared
+    var isRemoteSession: Bool = false
     var previewingNoteURL: URL? = nil
     var onPreviewNote: ((LibraryFile) -> Void)? = nil
     var onNoteSaved: ((LibraryFile, LibraryFile) -> Void)? = nil
+    var onOpenDirectoryInTerminal: ((String) -> Void)? = nil
+    var onOpenDirectoryInNewTab: ((String) -> Void)? = nil
     /// 注入终端回调：(命令文本, 是否立即执行)
     let onInsert: (String, Bool) -> Void
 
-    @State private var section: SidebarSection = .commands
+    @State private var section: SidebarSection = .paths
+    @State private var restorePathsOnLocal = false
+    @State private var pathNotice: String?
     @State private var searchText = ""
     @State private var editorRoute: EditorRoute?
     @State private var variablePrompt: VariablePrompt?
@@ -22,9 +28,14 @@ struct LibrarySidebarView: View {
     @State private var collapsedGroups: Set<String> = []
 
     enum SidebarSection: String, CaseIterable, Identifiable {
+        case paths = "路径"
         case commands = "命令"
         case notes = "笔记"
         var id: String { rawValue }
+    }
+
+    private var visibleSections: [SidebarSection] {
+        isRemoteSession ? [.commands, .notes] : [.paths, .commands, .notes]
     }
 
     enum EditorRoute: Identifiable, Equatable {
@@ -79,7 +90,23 @@ struct LibrarySidebarView: View {
             sectionPicker
             Divider()
 
-            if store.workdirURL == nil {
+            if section == .paths && !isRemoteSession {
+                FavoriteDirectoriesContentView(
+                    store: favoriteStore,
+                    notice: $pathNotice,
+                    onAddDirectories: { addFavoriteDirectories() },
+                    onOpenInTerminal: { path in
+                        if let handler = onOpenDirectoryInTerminal {
+                            handler(path)
+                        } else {
+                            onInsert(FavoriteDirectoriesStore.cdCommand(for: path), true)
+                        }
+                    },
+                    onOpenInNewTab: { path in
+                        onOpenDirectoryInNewTab?(path)
+                    }
+                )
+            } else if store.workdirURL == nil {
                 unconfiguredView
             } else {
                 searchBar
@@ -91,6 +118,12 @@ struct LibrarySidebarView: View {
             footerBar
         }
         .background(PadStyle.sidebarSurface)
+        .onAppear {
+            syncSectionForRemoteState(isRemoteSession)
+        }
+        .onChange(of: isRemoteSession) { _, remote in
+            syncSectionForRemoteState(remote)
+        }
         .onChange(of: editorRoute) { _, route in
             guard let route else { return }
             switch route {
@@ -171,6 +204,37 @@ struct LibrarySidebarView: View {
 
     // MARK: - 头部
 
+    private var headerBadgeCount: Int {
+        if section == .paths && !isRemoteSession {
+            return favoriteStore.groups.reduce(0) { $0 + $1.children.count }
+        }
+        return activeFiles.count
+    }
+
+    private func syncSectionForRemoteState(_ remote: Bool) {
+        if remote {
+            if section == .paths {
+                restorePathsOnLocal = true
+                section = .commands
+            }
+        } else if restorePathsOnLocal {
+            restorePathsOnLocal = false
+            section = .paths
+        }
+    }
+
+    private func addFavoriteDirectories() {
+        FavoriteDirectoriesContentView.presentDirectoryPicker(for: favoriteStore) { text in
+            pathNotice = text
+            let expected = text
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                if pathNotice == expected {
+                    pathNotice = nil
+                }
+            }
+        }
+    }
+
     private var headerBar: some View {
         HStack(spacing: 7) {
             Image(systemName: "books.vertical.fill")
@@ -178,7 +242,7 @@ struct LibrarySidebarView: View {
                 .foregroundStyle(PadStyle.accent)
             Text("资料库")
                 .font(.system(size: 13, weight: .semibold))
-            Text("\(activeFiles.count)")
+            Text("\(headerBadgeCount)")
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(PadStyle.secondary)
@@ -190,29 +254,35 @@ struct LibrarySidebarView: View {
                         .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.6)
                 )
             Spacer()
-            Menu {
-                Button("新建命令") { editorRoute = .command(nil) }
-                Button("新建笔记") { editorRoute = .note(nil) }
-                Divider()
-                if section == .commands {
-                    Button("新建命令分组…") { editorRoute = .command(groupCreatorTrigger()) }
-                } else {
-                    Button("新建笔记分组…") { editorRoute = .note(groupCreatorTrigger()) }
+            if section == .paths && !isRemoteSession {
+                PadIconButton(icon: "plus", label: "添加常用路径目录（支持多选）", size: 22, iconSize: 11) {
+                    addFavoriteDirectories()
                 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 22, height: 22)
-                    .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.75)
-                    )
+            } else {
+                Menu {
+                    Button("新建命令") { editorRoute = .command(nil) }
+                    Button("新建笔记") { editorRoute = .note(nil) }
+                    Divider()
+                    if section == .commands {
+                        Button("新建命令分组…") { editorRoute = .command(groupCreatorTrigger()) }
+                    } else {
+                        Button("新建笔记分组…") { editorRoute = .note(groupCreatorTrigger()) }
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                        .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.75)
+                        )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("新建命令 / 笔记 / 分组")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("新建命令 / 笔记 / 分组")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -223,7 +293,7 @@ struct LibrarySidebarView: View {
 
     private var sectionPicker: some View {
         Picker("分类", selection: $section) {
-            ForEach(SidebarSection.allCases) { section in
+            ForEach(visibleSections) { section in
                 Text(section.rawValue).tag(section)
             }
         }
@@ -414,22 +484,52 @@ struct LibrarySidebarView: View {
     // MARK: - 底部
 
     private var footerBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "externaldrive")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-            Text(store.workdirURL?.path ?? "未配置工作目录")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
-            Button(store.workdirURL == nil ? "配置" : "更换") {
-                showWorkdirSheet = true
+        Group {
+            if section == .paths && !isRemoteSession {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    if let pathNotice {
+                        Text(pathNotice)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(PadStyle.accent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        let totalChildren = favoriteStore.groups.reduce(0) { $0 + $1.children.count }
+                        Text("\(favoriteStore.groups.count) 个目录 · \(totalChildren) 个子项")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("添加") {
+                        addFavoriteDirectories()
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.link)
+                    .font(.system(size: 10))
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "externaldrive")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text(store.workdirURL?.path ?? "未配置工作目录")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button(store.workdirURL == nil ? "配置" : "更换") {
+                        showWorkdirSheet = true
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.link)
+                    .font(.system(size: 10))
+                }
             }
-            .controlSize(.small)
-            .buttonStyle(.link)
-            .font(.system(size: 10))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)

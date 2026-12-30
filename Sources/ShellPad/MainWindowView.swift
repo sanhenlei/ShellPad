@@ -26,25 +26,8 @@ struct MainWindowView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            LibrarySidebarView(
-                store: library,
-                previewingNoteURL: previewingNote?.url,
-                onPreviewNote: { file in
-                    if previewingNote?.url == file.url {
-                        previewingNote = nil
-                    } else {
-                        previewingNote = file
-                    }
-                },
-                onNoteSaved: { original, saved in
-                    if previewingNote?.url == original.url {
-                        previewingNote = saved
-                    }
-                }
-            ) { command, executeNow in
-                tabStore.activeTab?.controller.insertCommand(command, executeNow: executeNow)
-            }
-            .frame(width: settings.sidebarWidth)
+            sidebarContainer
+                .frame(width: settings.sidebarWidth)
 
             SidebarResizeHandle(width: $settings.sidebarWidth)
 
@@ -90,6 +73,47 @@ struct MainWindowView: View {
             }
         } message: {
             Text("当前仅剩最后一个终端页签，是否要退出程序？")
+        }
+    }
+
+    // MARK: - 左侧资料库容器（监听当前焦点终端是否为远程 SSH，自动控制「路径」页签显隐）
+
+    @ViewBuilder
+    private var sidebarContainer: some View {
+        if let activeTab = tabStore.activeTab {
+            ActiveLibrarySidebarBridge(
+                tab: activeTab,
+                library: library,
+                previewingNote: $previewingNote,
+                onOpenDirectoryInNewTab: { path in
+                    tabStore.newTab(initialWorkingDirectory: path)
+                }
+            )
+        } else {
+            LibrarySidebarView(
+                store: library,
+                isRemoteSession: false,
+                previewingNoteURL: previewingNote?.url,
+                onPreviewNote: { togglePreviewNote($0) },
+                onNoteSaved: { original, saved in
+                    if previewingNote?.url == original.url {
+                        previewingNote = saved
+                    }
+                },
+                onOpenDirectoryInNewTab: { path in
+                    tabStore.newTab(initialWorkingDirectory: path)
+                }
+            ) { command, executeNow in
+                tabStore.activeTab?.controller.insertCommand(command, executeNow: executeNow)
+            }
+        }
+    }
+
+    private func togglePreviewNote(_ file: LibraryFile) {
+        if previewingNote?.url == file.url {
+            previewingNote = nil
+        } else {
+            previewingNote = file
         }
     }
 
@@ -175,6 +199,42 @@ struct MainWindowView: View {
             } else {
                 FilePanelView(onOpenInTerminal: { _ in })
             }
+        }
+    }
+}
+
+/// 监听当前激活页签及其分屏焦点窗格，将远程会话状态实时同步给左侧资料库
+private struct ActiveLibrarySidebarBridge: View {
+    @ObservedObject var tab: TerminalTab
+    @ObservedObject var library: LibraryStore
+    @Binding var previewingNote: LibraryFile?
+    let onOpenDirectoryInNewTab: (String) -> Void
+
+    var body: some View {
+        let controller = tab.controller
+        LibrarySidebarView(
+            store: library,
+            isRemoteSession: controller.isRemote,
+            previewingNoteURL: previewingNote?.url,
+            onPreviewNote: { file in
+                if previewingNote?.url == file.url {
+                    previewingNote = nil
+                } else {
+                    previewingNote = file
+                }
+            },
+            onNoteSaved: { original, saved in
+                if previewingNote?.url == original.url {
+                    previewingNote = saved
+                }
+            },
+            onOpenDirectoryInTerminal: { path in
+                guard !controller.isRemote else { return }
+                controller.insertCommand(FavoriteDirectoriesStore.cdCommand(for: path), executeNow: true)
+            },
+            onOpenDirectoryInNewTab: onOpenDirectoryInNewTab
+        ) { command, executeNow in
+            controller.insertCommand(command, executeNow: executeNow)
         }
     }
 }
