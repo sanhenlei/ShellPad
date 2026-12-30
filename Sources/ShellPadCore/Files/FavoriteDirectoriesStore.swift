@@ -2,15 +2,17 @@ import Combine
 import Darwin
 import Foundation
 
-/// 常用目录二级条目：一级根目录下的直接子文件夹
+/// 常用目录子条目：支持二级（一级根目录直接子文件夹）与三级（二级目录下直接子文件夹）
 public struct FavoriteDirectoryChild: Identifiable, Equatable, Hashable, Sendable {
     public var id: String { path }
     public let name: String
     public let path: String
+    public let children: [FavoriteDirectoryChild]
 
-    public init(name: String, path: String) {
+    public init(name: String, path: String, children: [FavoriteDirectoryChild] = []) {
         self.name = name
         self.path = path
+        self.children = children
     }
 }
 
@@ -31,7 +33,7 @@ public struct FavoriteDirectoryGroup: Identifiable, Equatable, Sendable {
 }
 
 /// 本地常用目录存储与文件系统监听：
-/// - 管理两级目录树（一级为用户添加的根目录，支持增删、折叠与拖拽排序；二级为实时扫描的直接子文件夹）
+/// - 管理三级目录树（一级为用户添加的根目录，支持增删、折叠与拖拽排序；二级、三级为实时扫描的直接子文件夹）
 /// - 持久化委托至 `ShellPadSettings`（本机独立，不进入云盘同步目录）
 @MainActor
 public final class FavoriteDirectoriesStore: ObservableObject {
@@ -39,6 +41,7 @@ public final class FavoriteDirectoriesStore: ObservableObject {
 
     @Published public private(set) var groups: [FavoriteDirectoryGroup] = []
     @Published public private(set) var collapsedPaths: Set<String> = []
+    @Published public private(set) var expandedChildPaths: Set<String> = []
 
     private let settings: ShellPadSettings
     private let fileManager: FileManager
@@ -126,10 +129,12 @@ public final class FavoriteDirectoriesStore: ObservableObject {
         settings.favoriteDirectoriesCollapsed = Array(collapsedPaths).sorted()
     }
 
-    /// 全部展开或全部折叠一级目录
+    /// 全部展开或全部折叠一级目录（全部折叠时同时收起二级目录）
     public func setAllCollapsed(_ collapsed: Bool) {
         if collapsed {
             collapsedPaths = Set(groups.map(\.path))
+            expandedChildPaths.removeAll()
+            syncWatchers()
         } else {
             collapsedPaths.removeAll()
         }
@@ -144,11 +149,25 @@ public final class FavoriteDirectoriesStore: ObservableObject {
         collapsedPaths.contains(path)
     }
 
-    /// 刷新全部一级目录的子文件夹并同步文件系统监听
+    public func isChildExpanded(_ path: String) -> Bool {
+        expandedChildPaths.contains(path)
+    }
+
+    /// 切换指定二级目录的展开状态（并同步文件系统监听）
+    public func toggleChildExpanded(_ path: String) {
+        if expandedChildPaths.contains(path) {
+            expandedChildPaths.remove(path)
+        } else {
+            expandedChildPaths.insert(path)
+        }
+        syncWatchers()
+    }
+
+    /// 刷新全部一级目录的子文件夹（最多扫描两层：二级与三级）并同步文件系统监听
     public func reloadAll() {
         let paths = settings.favoriteDirectoryPaths
         groups = paths.map { path in
-            let scan = Self.listSubdirectories(atPath: path, fileManager: fileManager)
+            let scan = Self.listSubdirectories(atPath: path, maxDepth: 2, fileManager: fileManager)
             return FavoriteDirectoryGroup(
                 path: path,
                 displayName: Self.displayName(for: path, among: paths),
@@ -156,19 +175,21 @@ public final class FavoriteDirectoriesStore: ObservableObject {
                 children: scan.children
             )
         }
-        syncWatchers(for: paths)
+        let validChildPaths = Set(groups.flatMap { $0.children.map(\.path) })
+        expandedChildPaths.formIntersection(validChildPaths)
+        syncWatchers()
     }
 
     // MARK: - 文件系统监听
 
-    private func syncWatchers(for paths: [String]) {
-        let targetSet = Set(paths)
+    private func syncWatchers() {
+        let targetSet = Set(settings.favoriteDirectoryPaths).union(expandedChildPaths)
         for (watchedPath, source) in watchers where !targetSet.contains(watchedPath) {
             source.cancel()
             watchers.removeValue(forKey: watchedPath)
         }
 
-        for path in paths where watchers[path] == nil {
+        for path in targetSet where watchers[path] == nil {
             let fd = open(path, O_EVTONLY)
             guard fd >= 0 else { continue }
             let source = DispatchSource.makeFileSystemObjectSource(
@@ -253,14 +274,19 @@ public final class FavoriteDirectoriesStore: ObservableObject {
         return abbreviatePath(path, homeDirectory: homeDirectory)
     }
 
-    /// 扫描指定一级目录下的所有直接子文件夹（过滤普通文件及 `.` 开头隐藏目录，包含指向目录的符号链接）
+    /// 扫描指定目录下的子文件夹（过滤普通文件及 `.` 开头隐藏目录，包含指向目录的符号链接）
+    /// - Parameter maxDepth: 扫描深度，`1` 仅扫描直接子目录，`2` 同时扫描到孙目录
     nonisolated public static func listSubdirectories(
         atPath path: String,
+        maxDepth: Int = 1,
         fileManager: FileManager = .default
     ) -> (exists: Bool, children: [FavoriteDirectoryChild]) {
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
             return (false, [])
+        }
+        guard maxDepth > 0 else {
+            return (true, [])
         }
 
         let dirURL = URL(fileURLWithPath: path, isDirectory: true)
@@ -281,7 +307,11 @@ public final class FavoriteDirectoriesStore: ObservableObject {
             guard fileManager.fileExists(atPath: item.path, isDirectory: &childIsDir), childIsDir.boolValue else {
                 continue
             }
-            children.append(FavoriteDirectoryChild(name: name, path: item.standardizedFileURL.path))
+            let childPath = item.standardizedFileURL.path
+            let nested = maxDepth > 1
+                ? listSubdirectories(atPath: childPath, maxDepth: maxDepth - 1, fileManager: fileManager).children
+                : []
+            children.append(FavoriteDirectoryChild(name: name, path: childPath, children: nested))
         }
 
         children.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -301,7 +331,7 @@ public final class FavoriteDirectoriesStore: ObservableObject {
         return copy
     }
 
-    /// 关键字过滤：匹配一级目录名时展示该分组全部子目录，否则仅保留名称命中的子目录
+    /// 关键字过滤：匹配一级目录名时展示全部分组；匹配二级目录名时保留该二级及其全部三级；匹配三级时精准保留命中的路径
     nonisolated public static func filter(_ groups: [FavoriteDirectoryGroup], query: String) -> [FavoriteDirectoryGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return groups }
@@ -313,8 +343,22 @@ public final class FavoriteDirectoriesStore: ObservableObject {
                 result.append(group)
                 continue
             }
-            let matchedChildren = group.children.filter {
-                $0.name.localizedCaseInsensitiveContains(trimmed)
+            var matchedChildren: [FavoriteDirectoryChild] = []
+            for child in group.children {
+                if child.name.localizedCaseInsensitiveContains(trimmed) {
+                    matchedChildren.append(child)
+                    continue
+                }
+                let matchedGrandchildren = child.children.filter {
+                    $0.name.localizedCaseInsensitiveContains(trimmed)
+                }
+                if !matchedGrandchildren.isEmpty {
+                    matchedChildren.append(FavoriteDirectoryChild(
+                        name: child.name,
+                        path: child.path,
+                        children: matchedGrandchildren
+                    ))
+                }
             }
             if !matchedChildren.isEmpty {
                 result.append(FavoriteDirectoryGroup(

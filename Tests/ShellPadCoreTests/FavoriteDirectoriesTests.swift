@@ -129,4 +129,62 @@ final class FavoriteDirectoriesTests: XCTestCase {
         XCTAssertEqual(store.groups.map(\.displayName), ["frontground"])
         XCTAssertTrue(fm.fileExists(atPath: dirA.path), "移出常用目录不应删除磁盘文件")
     }
+
+    func testThreeLevelScanFilterAndExpandState() throws {
+        let fm = FileManager.default
+        let project = root.appendingPathComponent("Project", isDirectory: true)
+        let background = project.appendingPathComponent("background", isDirectory: true)
+        let api = background.appendingPathComponent("faultInfoApi", isDirectory: true)
+        let worker = background.appendingPathComponent("syncWorker", isDirectory: true)
+        let level4 = api.appendingPathComponent("Sources", isDirectory: true)
+        try fm.createDirectory(at: level4, withIntermediateDirectories: true)
+        try fm.createDirectory(at: worker, withIntermediateDirectories: true)
+
+        // 1. maxDepth=2 扫描到第 3 级，不扫描第 4 级
+        let scan = FavoriteDirectoriesStore.listSubdirectories(atPath: project.path, maxDepth: 2)
+        XCTAssertTrue(scan.exists)
+        XCTAssertEqual(scan.children.map(\.name), ["background"])
+        let scannedGrandchildren = scan.children[0].children
+        XCTAssertEqual(scannedGrandchildren.map(\.name), ["faultInfoApi", "syncWorker"])
+        XCTAssertTrue(scannedGrandchildren[0].children.isEmpty, "第 4 级目录不应被扫描")
+
+        // 2. filter 支持命中 3 级目录及 2 级目录
+        let groups = [
+            FavoriteDirectoryGroup(
+                path: project.path,
+                displayName: "Project",
+                exists: true,
+                children: scan.children
+            )
+        ]
+        let byGrandchild = FavoriteDirectoriesStore.filter(groups, query: "faultInfo")
+        XCTAssertEqual(byGrandchild.count, 1)
+        XCTAssertEqual(byGrandchild[0].children.map(\.name), ["background"])
+        XCTAssertEqual(byGrandchild[0].children[0].children.map(\.name), ["faultInfoApi"])
+
+        let byChild = FavoriteDirectoriesStore.filter(groups, query: "background")
+        XCTAssertEqual(byChild.count, 1)
+        XCTAssertEqual(byChild[0].children[0].children.map(\.name), ["faultInfoApi", "syncWorker"])
+
+        // 3. Store 默认加载 3 级树，二级默认折叠；切换展开、全部折叠及移除时清理展开状态
+        let settings = ShellPadSettings(defaults: defaults)
+        let store = FavoriteDirectoriesStore(settings: settings)
+        store.addDirectories([project.path])
+
+        let bgPath = background.standardizedFileURL.path
+        XCTAssertEqual(store.groups[0].children[0].children.map(\.name), ["faultInfoApi", "syncWorker"])
+        XCTAssertFalse(store.isChildExpanded(bgPath))
+
+        store.toggleChildExpanded(bgPath)
+        XCTAssertTrue(store.isChildExpanded(bgPath))
+
+        store.setAllCollapsed(true)
+        XCTAssertFalse(store.isChildExpanded(bgPath))
+        XCTAssertTrue(store.expandedChildPaths.isEmpty)
+
+        store.toggleChildExpanded(bgPath)
+        XCTAssertTrue(store.isChildExpanded(bgPath))
+        store.removeDirectory(project.path)
+        XCTAssertFalse(store.isChildExpanded(bgPath))
+    }
 }

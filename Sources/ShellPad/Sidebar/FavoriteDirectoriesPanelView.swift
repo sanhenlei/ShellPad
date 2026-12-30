@@ -3,7 +3,7 @@ import ShellPadCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 资料库「路径」页签主体视图：两级树形显示常用目录（一级可增删/折叠/拖拽排序，二级双击在当前本地终端进入）
+/// 资料库「路径」页签主体视图：三级树形显示常用目录（一级可增删/折叠/拖拽排序，二级可展开显示三级子目录，双击在当前本地终端进入）
 struct FavoriteDirectoriesContentView: View {
     @ObservedObject var store: FavoriteDirectoriesStore
     @Binding var notice: String?
@@ -212,9 +212,24 @@ struct FavoriteDirectoriesContentView: View {
                                         .padding(.vertical, 3)
                                 } else {
                                     ForEach(group.children) { child in
+                                        let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        let childHasMatchedGrandchild = !trimmedQuery.isEmpty && child.children.contains {
+                                            $0.name.localizedCaseInsensitiveContains(trimmedQuery)
+                                        }
+                                        let childExpanded = !child.children.isEmpty && (store.isChildExpanded(child.path) || childHasMatchedGrandchild)
+
                                         FavoriteDirectoryChildRow(
                                             child: child,
+                                            depth: 2,
+                                            hasChildren: !child.children.isEmpty,
+                                            isExpanded: childExpanded,
+                                            childCount: child.children.count,
                                             isSelected: selectedPath == child.path,
+                                            onToggleExpand: child.children.isEmpty ? nil : {
+                                                withAnimation(PadStyle.springSnappy) {
+                                                    store.toggleChildExpanded(child.path)
+                                                }
+                                            },
                                             onSelect: {
                                                 selectedPath = child.path
                                             },
@@ -231,6 +246,35 @@ struct FavoriteDirectoriesContentView: View {
                                                 copyPath(child.path)
                                             }
                                         )
+
+                                        if childExpanded {
+                                            ForEach(child.children) { grandchild in
+                                                FavoriteDirectoryChildRow(
+                                                    child: grandchild,
+                                                    depth: 3,
+                                                    hasChildren: false,
+                                                    isExpanded: false,
+                                                    childCount: 0,
+                                                    isSelected: selectedPath == grandchild.path,
+                                                    onToggleExpand: nil,
+                                                    onSelect: {
+                                                        selectedPath = grandchild.path
+                                                    },
+                                                    onDoubleClick: {
+                                                        enterDirectory(grandchild.path, label: grandchild.name)
+                                                    },
+                                                    onOpenInNewTab: {
+                                                        onOpenInNewTab(grandchild.path)
+                                                    },
+                                                    onRevealInFinder: {
+                                                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: grandchild.path)
+                                                    },
+                                                    onCopyPath: {
+                                                        copyPath(grandchild.path)
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -395,11 +439,16 @@ private struct FavoriteDirectoryGroupRow: View {
     }
 }
 
-// MARK: - 二级子目录行
+// MARK: - 二级 / 三级子目录行
 
 private struct FavoriteDirectoryChildRow: View {
     let child: FavoriteDirectoryChild
+    let depth: Int
+    let hasChildren: Bool
+    let isExpanded: Bool
+    let childCount: Int
     let isSelected: Bool
+    let onToggleExpand: (() -> Void)?
     let onSelect: () -> Void
     let onDoubleClick: () -> Void
     let onOpenInNewTab: () -> Void
@@ -412,27 +461,59 @@ private struct FavoriteDirectoryChildRow: View {
         FavoriteDirectoriesStore.abbreviatePath(child.path)
     }
 
+    private var helpText: String {
+        if hasChildren {
+            return "\(abbreviatedPath)\n（单击展开/折叠 · 双击在当前终端进入目录）"
+        }
+        return "\(abbreviatedPath)\n（双击在当前终端进入目录）"
+    }
+
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: depth == 3 ? 5 : 4) {
             Rectangle()
                 .fill(PadStyle.border.opacity(0.55))
-                .frame(width: 1, height: 14)
-                .padding(.leading, 11)
+                .frame(width: 1, height: depth == 3 ? 13 : 14)
+                .padding(.leading, depth == 3 ? 25 : 11)
 
-            Image(systemName: "folder")
-                .font(.system(size: 10.5))
+            if depth == 2 {
+                if hasChildren {
+                    Button {
+                        onToggleExpand?()
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(PadStyle.secondary)
+                            .frame(width: 12, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Spacer()
+                        .frame(width: 12)
+                }
+            }
+
+            Image(systemName: (hasChildren && isExpanded) ? "folder.fill" : "folder")
+                .font(.system(size: depth == 3 ? 10 : 10.5))
                 .foregroundStyle(isSelected ? PadStyle.accent : PadStyle.secondary)
 
             Text(child.name)
-                .font(.system(size: 11.5))
+                .font(.system(size: depth == 3 ? 11 : 11.5))
                 .foregroundStyle(PadStyle.primary)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+
+            if hasChildren {
+                Text("\(childCount)")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(PadStyle.tertiary)
+                    .padding(.horizontal, 4)
+            }
         }
         .padding(.trailing, 8)
-        .padding(.vertical, 3.5)
+        .padding(.vertical, depth == 3 ? 3 : 3.5)
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(
@@ -447,9 +528,12 @@ private struct FavoriteDirectoryChildRow: View {
         }
         .onTapGesture(count: 1) {
             onSelect()
+            if hasChildren {
+                onToggleExpand?()
+            }
         }
         .onHover { hovered = $0 }
-        .help("\(abbreviatedPath)\n（双击在当前终端进入目录）")
+        .help(helpText)
         .contextMenu {
             Button("在当前终端进入") { onDoubleClick() }
             Button("在新终端标签页打开") { onOpenInNewTab() }
