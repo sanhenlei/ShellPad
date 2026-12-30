@@ -99,6 +99,14 @@ struct SettingsView: View {
             .tabItem { Label("文件面板", systemImage: "folder") }
 
             Form {
+                Section("AI 提交信息生成") {
+                    AIConfigEditorView()
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label("AI", systemImage: "sparkles") }
+
+            Form {
                 Section("版本检查") {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -124,7 +132,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .tabItem { Label("更新", systemImage: "arrow.down.circle") }
         }
-        .frame(width: 480, height: 320)
+        .frame(width: 500, height: 390)
     }
 
     private func chooseWorkdir() {

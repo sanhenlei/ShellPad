@@ -24,6 +24,10 @@ public final class ShellPadSettings: ObservableObject {
         static let updateLastCheckTimestamp = "shellpad.update.lastCheckTimestamp"
         static let sshAntiIdleEnabled = "shellpad.ssh.antiIdleEnabled"
         static let sshAntiIdleIntervalSeconds = "shellpad.ssh.antiIdleIntervalSeconds"
+        static let aiProviderMode = "shellpad.ai.providerMode"
+        static let aiAPIBaseURL = "shellpad.ai.apiBaseURL"
+        static let aiModelName = "shellpad.ai.modelName"
+        static let aiCLICommand = "shellpad.ai.cliCommand"
     }
 
     private let defaults: UserDefaults
@@ -161,6 +165,26 @@ public final class ShellPadSettings: ObservableObject {
 
     public static let sshAntiIdleRange: ClosedRange<Int> = 15...300
 
+    /// AI 提交信息生成模式：openai（OpenAI 兼容 HTTP 接口）/ cli（自定义本地 CLI 命令）
+    @Published public var aiProviderMode: String {
+        didSet { defaults.set(aiProviderMode, forKey: Keys.aiProviderMode) }
+    }
+
+    /// OpenAI 兼容接口 Base URL（如 https://api-inference.modelscope.cn/v1）
+    @Published public var aiAPIBaseURL: String {
+        didSet { defaults.set(aiAPIBaseURL, forKey: Keys.aiAPIBaseURL) }
+    }
+
+    /// OpenAI 兼容接口模型名
+    @Published public var aiModelName: String {
+        didSet { defaults.set(aiModelName, forKey: Keys.aiModelName) }
+    }
+
+    /// 自定义本地 CLI 命令（diff 通过 stdin 传入，stdout 作为提交信息）
+    @Published public var aiCLICommand: String {
+        didSet { defaults.set(aiCLICommand, forKey: Keys.aiCLICommand) }
+    }
+
     /// 默认工作目录：与 ApexTerm 资料库工作台一致（~/Documents/AetherTerm）
     public static var defaultLibraryWorkdirPath: String {
         NSString(string: NSHomeDirectory())
@@ -212,5 +236,9 @@ public final class ShellPadSettings: ObservableObject {
         sshAntiIdleEnabled = defaults.object(forKey: Keys.sshAntiIdleEnabled) == nil ? true : defaults.bool(forKey: Keys.sshAntiIdleEnabled)
         let storedAntiIdleInterval = defaults.integer(forKey: Keys.sshAntiIdleIntervalSeconds)
         sshAntiIdleIntervalSeconds = Self.sshAntiIdleRange.contains(storedAntiIdleInterval) ? storedAntiIdleInterval : 45
+        aiProviderMode = defaults.string(forKey: Keys.aiProviderMode) ?? "openai"
+        aiAPIBaseURL = defaults.string(forKey: Keys.aiAPIBaseURL) ?? ""
+        aiModelName = defaults.string(forKey: Keys.aiModelName) ?? ""
+        aiCLICommand = defaults.string(forKey: Keys.aiCLICommand) ?? ""
     }
 }

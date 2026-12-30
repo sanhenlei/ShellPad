@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// 资料库「路径」页签主体视图：三级树形显示常用目录（一级可增删/折叠/拖拽排序，二级可展开显示三级子目录，双击在当前本地终端进入）
 struct FavoriteDirectoriesContentView: View {
     @ObservedObject var store: FavoriteDirectoriesStore
+    @ObservedObject private var vcsMonitor = DirectoryVCSMonitor.shared
     @Binding var notice: String?
 
     /// 外部点击 + 触发选择目录的入口回调（通过静态方法共用）
@@ -15,9 +16,18 @@ struct FavoriteDirectoriesContentView: View {
     /// 右键在新终端标签页打开目录
     let onOpenInNewTab: (String) -> Void
 
+    private struct VCSActionRequest: Identifiable {
+        let id = UUID()
+        let path: String
+        let name: String
+        let status: DirectoryVCSStatus
+        let tab: VCSActionTab
+    }
+
     @State private var searchText = ""
     @State private var selectedPath: String?
     @State private var draggingGroupPath: String?
+    @State private var vcsActionRequest: VCSActionRequest?
 
     private var filteredGroups: [FavoriteDirectoryGroup] {
         FavoriteDirectoriesStore.filter(store.groups, query: searchText)
@@ -25,6 +35,22 @@ struct FavoriteDirectoriesContentView: View {
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 当前在树中实际展开可见的目录路径（仅监控可见项以控制负荷）
+    private var visibleDirectoryPaths: [String] {
+        var paths: [String] = []
+        for group in store.groups where group.exists {
+            paths.append(group.path)
+            guard !store.isCollapsed(group.path) else { continue }
+            for child in group.children {
+                paths.append(child.path)
+                if store.isChildExpanded(child.path) {
+                    paths.append(contentsOf: child.children.map(\.path))
+                }
+            }
+        }
+        return paths
     }
 
     var body: some View {
@@ -37,6 +63,40 @@ struct FavoriteDirectoriesContentView: View {
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             handleFinderFolderDrop(providers: providers)
+        }
+        .task {
+            vcsMonitor.refresh(paths: visibleDirectoryPaths, forceRemote: false)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(DirectoryVCSMonitor.localRefreshInterval))
+                guard !Task.isCancelled else { break }
+                let windowVisible = AppDelegate.mainWindow.map { $0.isVisible && !$0.isMiniaturized } ?? NSApp.isActive
+                if windowVisible {
+                    vcsMonitor.refresh(paths: visibleDirectoryPaths, forceRemote: false)
+                }
+            }
+        }
+        .onChange(of: store.expandedChildPaths) { _, _ in
+            vcsMonitor.refresh(paths: visibleDirectoryPaths, forceRemote: false, onlyMissing: true)
+        }
+        .onChange(of: store.collapsedPaths) { _, _ in
+            vcsMonitor.refresh(paths: visibleDirectoryPaths, forceRemote: false, onlyMissing: true)
+        }
+        .onChange(of: store.groups) { _, _ in
+            vcsMonitor.refresh(paths: visibleDirectoryPaths, forceRemote: false, onlyMissing: true)
+        }
+        .sheet(item: $vcsActionRequest) { request in
+            VCSActionSheet(
+                repoPath: request.path,
+                repoName: request.name,
+                initialTab: request.tab,
+                status: request.status,
+                onDidExecuteAction: {
+                    vcsMonitor.refreshSingle(path: request.path, forceRemote: true)
+                },
+                onDismiss: {
+                    vcsActionRequest = nil
+                }
+            )
         }
     }
 
@@ -99,9 +159,22 @@ struct FavoriteDirectoriesContentView: View {
                     .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.75)
             )
 
-            PadIconButton(icon: "arrow.clockwise", label: "刷新目录列表", size: 22, iconSize: 9.5) {
-                store.reloadAll()
-                showNotice("已刷新")
+            if vcsMonitor.isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 22, height: 22)
+                    .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.75)
+                    )
+                    .help("正在刷新目录与 Git/SVN 状态…")
+            } else {
+                PadIconButton(icon: "arrow.clockwise", label: "刷新目录列表与 Git/SVN 状态", size: 22, iconSize: 9.5) {
+                    store.reloadAll()
+                    vcsMonitor.refresh(paths: visibleDirectoryPaths, forceRemote: true)
+                    showNotice("正在刷新目录与 Git/SVN 状态…")
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -156,6 +229,7 @@ struct FavoriteDirectoriesContentView: View {
                                 isExpanded: expanded,
                                 isSelected: selectedPath == group.path,
                                 isDragging: draggingGroupPath == group.path,
+                                vcsStatus: vcsMonitor.status(for: group.path),
                                 onToggleExpand: {
                                     withAnimation(PadStyle.springSnappy) {
                                         store.toggleCollapsed(group.path)
@@ -175,6 +249,20 @@ struct FavoriteDirectoriesContentView: View {
                                 },
                                 onCopyPath: {
                                     copyPath(group.path)
+                                },
+                                onRefreshVCS: {
+                                    vcsMonitor.refreshSingle(path: group.path, forceRemote: true)
+                                    showNotice("正在刷新 \(group.displayName) 状态…")
+                                },
+                                onSelectVCSBadge: { tab in
+                                    if let status = vcsMonitor.status(for: group.path) {
+                                        vcsActionRequest = VCSActionRequest(
+                                            path: group.path,
+                                            name: group.displayName,
+                                            status: status,
+                                            tab: tab
+                                        )
+                                    }
                                 },
                                 onRemove: {
                                     store.removeDirectory(group.path)
@@ -225,6 +313,7 @@ struct FavoriteDirectoriesContentView: View {
                                             isExpanded: childExpanded,
                                             childCount: child.children.count,
                                             isSelected: selectedPath == child.path,
+                                            vcsStatus: vcsMonitor.status(for: child.path),
                                             onToggleExpand: child.children.isEmpty ? nil : {
                                                 withAnimation(PadStyle.springSnappy) {
                                                     store.toggleChildExpanded(child.path)
@@ -244,6 +333,20 @@ struct FavoriteDirectoriesContentView: View {
                                             },
                                             onCopyPath: {
                                                 copyPath(child.path)
+                                            },
+                                            onRefreshVCS: {
+                                                vcsMonitor.refreshSingle(path: child.path, forceRemote: true)
+                                                showNotice("正在刷新 \(child.name) 状态…")
+                                            },
+                                            onSelectVCSBadge: { tab in
+                                                if let status = vcsMonitor.status(for: child.path) {
+                                                    vcsActionRequest = VCSActionRequest(
+                                                        path: child.path,
+                                                        name: child.name,
+                                                        status: status,
+                                                        tab: tab
+                                                    )
+                                                }
                                             }
                                         )
 
@@ -256,6 +359,7 @@ struct FavoriteDirectoriesContentView: View {
                                                     isExpanded: false,
                                                     childCount: 0,
                                                     isSelected: selectedPath == grandchild.path,
+                                                    vcsStatus: vcsMonitor.status(for: grandchild.path),
                                                     onToggleExpand: nil,
                                                     onSelect: {
                                                         selectedPath = grandchild.path
@@ -271,6 +375,20 @@ struct FavoriteDirectoriesContentView: View {
                                                     },
                                                     onCopyPath: {
                                                         copyPath(grandchild.path)
+                                                    },
+                                                    onRefreshVCS: {
+                                                        vcsMonitor.refreshSingle(path: grandchild.path, forceRemote: true)
+                                                        showNotice("正在刷新 \(grandchild.name) 状态…")
+                                                    },
+                                                    onSelectVCSBadge: { tab in
+                                                        if let status = vcsMonitor.status(for: grandchild.path) {
+                                                            vcsActionRequest = VCSActionRequest(
+                                                                path: grandchild.path,
+                                                                name: grandchild.name,
+                                                                status: status,
+                                                                tab: tab
+                                                            )
+                                                        }
                                                     }
                                                 )
                                             }
@@ -338,6 +456,50 @@ struct FavoriteDirectoriesContentView: View {
     }
 }
 
+// MARK: - Git/SVN 状态紧凑徽章
+
+private struct DirectoryVCSBadgesView: View {
+    let status: DirectoryVCSStatus?
+    let onSelectBadge: (VCSActionTab) -> Void
+
+    var body: some View {
+        if let status, status.hasChanges {
+            HStack(spacing: 3) {
+                if status.pullCount > 0 {
+                    badge("↓\(status.pullCount)", color: PadStyle.accent, help: "点击查看待拉取详情并执行拉取") {
+                        onSelectBadge(.pull)
+                    }
+                }
+                if status.pushCount > 0 {
+                    badge("↑\(status.pushCount)", color: PadStyle.success, help: "点击查看待推送提交并执行推送") {
+                        onSelectBadge(.push)
+                    }
+                }
+                if status.dirtyCount > 0 {
+                    badge("●\(status.dirtyCount)", color: Color(nsColor: .systemOrange), help: "点击查看未提交改动并执行提交") {
+                        onSelectBadge(.commit)
+                    }
+                }
+            }
+            .fixedSize()
+        }
+    }
+
+    private func badge(_ text: String, color: Color, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(color)
+                .padding(.horizontal, 3.5)
+                .padding(.vertical, 1)
+                .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
+
 // MARK: - 一级目录行
 
 private struct FavoriteDirectoryGroupRow: View {
@@ -345,18 +507,28 @@ private struct FavoriteDirectoryGroupRow: View {
     let isExpanded: Bool
     let isSelected: Bool
     let isDragging: Bool
+    let vcsStatus: DirectoryVCSStatus?
     let onToggleExpand: () -> Void
     let onSelect: () -> Void
     let onOpenInTerminal: () -> Void
     let onOpenInNewTab: () -> Void
     let onRevealInFinder: () -> Void
     let onCopyPath: () -> Void
+    let onRefreshVCS: () -> Void
+    let onSelectVCSBadge: (VCSActionTab) -> Void
     let onRemove: () -> Void
 
     @State private var hovered = false
 
     private var abbreviatedPath: String {
         FavoriteDirectoriesStore.abbreviatePath(group.path)
+    }
+
+    private var helpText: String {
+        if let vcsStatus {
+            return "\(abbreviatedPath)\n\(vcsStatus.summaryText)\n（单击展开/折叠 · 双击进入目录 · 拖拽调整顺序）"
+        }
+        return "\(abbreviatedPath)\n（单击展开/折叠 · 双击进入目录 · 拖拽调整顺序）"
     }
 
     var body: some View {
@@ -383,6 +555,8 @@ private struct FavoriteDirectoryGroupRow: View {
                 .truncationMode(.middle)
 
             Spacer(minLength: 4)
+
+            DirectoryVCSBadgesView(status: vcsStatus, onSelectBadge: onSelectVCSBadge)
 
             if hovered {
                 Button {
@@ -425,12 +599,15 @@ private struct FavoriteDirectoryGroupRow: View {
             onToggleExpand()
         }
         .onHover { hovered = $0 }
-        .help("\(abbreviatedPath)\n（单击展开/折叠 · 双击进入目录 · 拖拽调整顺序）")
+        .help(helpText)
         .contextMenu {
             if group.exists {
                 Button("在当前终端进入") { onOpenInTerminal() }
                 Button("在新终端标签页打开") { onOpenInNewTab() }
                 Button("在 Finder 中显示") { onRevealInFinder() }
+                if vcsStatus != nil {
+                    Button("刷新 Git/SVN 状态") { onRefreshVCS() }
+                }
             }
             Button("复制路径") { onCopyPath() }
             Divider()
@@ -448,12 +625,15 @@ private struct FavoriteDirectoryChildRow: View {
     let isExpanded: Bool
     let childCount: Int
     let isSelected: Bool
+    let vcsStatus: DirectoryVCSStatus?
     let onToggleExpand: (() -> Void)?
     let onSelect: () -> Void
     let onDoubleClick: () -> Void
     let onOpenInNewTab: () -> Void
     let onRevealInFinder: () -> Void
     let onCopyPath: () -> Void
+    let onRefreshVCS: () -> Void
+    let onSelectVCSBadge: (VCSActionTab) -> Void
 
     @State private var hovered = false
 
@@ -462,10 +642,11 @@ private struct FavoriteDirectoryChildRow: View {
     }
 
     private var helpText: String {
-        if hasChildren {
-            return "\(abbreviatedPath)\n（单击展开/折叠 · 双击在当前终端进入目录）"
+        let hint = hasChildren ? "（单击展开/折叠 · 双击在当前终端进入目录）" : "（双击在当前终端进入目录）"
+        if let vcsStatus {
+            return "\(abbreviatedPath)\n\(vcsStatus.summaryText)\n\(hint)"
         }
-        return "\(abbreviatedPath)\n（双击在当前终端进入目录）"
+        return "\(abbreviatedPath)\n\(hint)"
     }
 
     var body: some View {
@@ -505,6 +686,8 @@ private struct FavoriteDirectoryChildRow: View {
 
             Spacer(minLength: 4)
 
+            DirectoryVCSBadgesView(status: vcsStatus, onSelectBadge: onSelectVCSBadge)
+
             if hasChildren {
                 Text("\(childCount)")
                     .font(.system(size: 9.5, design: .monospaced))
@@ -538,6 +721,9 @@ private struct FavoriteDirectoryChildRow: View {
             Button("在当前终端进入") { onDoubleClick() }
             Button("在新终端标签页打开") { onOpenInNewTab() }
             Button("在 Finder 中显示") { onRevealInFinder() }
+            if vcsStatus != nil {
+                Button("刷新 Git/SVN 状态") { onRefreshVCS() }
+            }
             Button("复制路径") { onCopyPath() }
         }
     }
