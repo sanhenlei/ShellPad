@@ -7,6 +7,10 @@ struct ShellPadApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var tabStore = TerminalTabStore.shared
 
+    init() {
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 200])
+    }
+
     var body: some Scene {
         WindowGroup(id: "main") {
             MainWindowView(tabStore: tabStore)
@@ -241,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 200])
         // 注册 shellpad:// URL 与 open -a / 文件拖放 (odoc) 事件处理。
         // 必须在启动早期注册，冷启动时排在队列里的 AppleEvent 才不会丢失，
         // 并由本应用自行路由到唯一主窗口，永不新建第二个窗口。

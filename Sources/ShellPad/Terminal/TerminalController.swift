@@ -60,6 +60,10 @@ final class TerminalController: ObservableObject {
 
     /// 临时 askpass 脚本路径（线程安全包装，确保 deinit / 退出时可无警告清理）
     private let askPassCleanup = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// 当前远程 SSH 会话的 ControlMaster socket 路径（线程安全包装，退出时清理）
+    private let controlPathCleanup = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// 当前远程会话的 ControlMaster socket 路径（供远程文件面板复用已认证通道）
+    @Published private(set) var controlSocketPath: String?
 
     /// 当前已完成的自动重连次数
     private var reconnectAttempt = 0
@@ -100,11 +104,31 @@ final class TerminalController: ObservableObject {
         if let path {
             unlink(path)
         }
+        let sockPath = controlPathCleanup.withLock { current -> String? in
+            let p = current
+            current = nil
+            return p
+        }
+        if let sockPath {
+            unlink(sockPath)
+        }
     }
 
     /// 解析当前有效工作目录（供复制会话、分屏继承与文件面板同步；若无效或不存在则回退家目录）
     var resolvedWorkingDirectory: String {
         resolveWorkingDirectory(liveDirectory: liveProcessWorkingDirectory)
+    }
+
+    /// 尝试解析远程终端上报的当前目录（OSC 7 或 `user@host:/path` 标题）；拿不到时返回 nil（由 SFTP 默认打开远端家目录）
+    var resolvedRemoteWorkingDirectory: String? {
+        guard remoteHost != nil else { return nil }
+        if let reported = currentDirectory.flatMap({ Self.cleanReportedPath($0) }) {
+            return reported
+        }
+        if let titlePath = Self.pathFromWindowTitle(shellTitle), titlePath.hasPrefix("/") || titlePath == "~" || titlePath.hasPrefix("~/") {
+            return titlePath
+        }
+        return nil
     }
 
     /// 根据实时进程目录与 shell 上报路径（OSC 7 / 窗口标题）解析最终工作目录
@@ -258,6 +282,7 @@ final class TerminalController: ObservableObject {
         lastUserInputDate = Date()
         pendingInsertedLineCount = 1
         cleanupAskPass()
+        cleanupControlSocket()
 
         if let remoteHost {
             var env = Terminal.getEnvironmentVariables(termName: "xterm-256color") + ["CLICOLOR=1"]
@@ -280,7 +305,14 @@ final class TerminalController: ObservableObject {
                     useAskPass = true
                 }
             }
-            let sshArgs = SSHTunnelManager.buildInteractiveSSHArguments(for: remoteHost, useAskPass: useAskPass)
+            let socketPath = SSHTunnelManager.makeControlSocketPath()
+            controlPathCleanup.withLock { $0 = socketPath }
+            controlSocketPath = socketPath
+            let sshArgs = SSHTunnelManager.buildInteractiveSSHArguments(
+                for: remoteHost,
+                useAskPass: useAskPass,
+                controlPath: socketPath
+            )
             view.startProcess(
                 executable: "/usr/bin/ssh",
                 args: sshArgs,
@@ -317,6 +349,19 @@ final class TerminalController: ObservableObject {
         }
     }
 
+    /// 清理 ControlMaster socket 文件
+    func cleanupControlSocket() {
+        let path = controlPathCleanup.withLock { current -> String? in
+            let p = current
+            current = nil
+            return p
+        }
+        if let path {
+            unlink(path)
+        }
+        controlSocketPath = nil
+    }
+
     /// 重开 shell：终止旧进程并重建终端视图
     func restartShell() {
         if remoteHost == nil {
@@ -335,6 +380,7 @@ final class TerminalController: ObservableObject {
         appliedAppearanceKey = nil
         pendingInsertedLineCount = 1
         cleanupAskPass()
+        cleanupControlSocket()
         terminalView?.terminate()
         terminalView = nil
     }
@@ -350,6 +396,7 @@ final class TerminalController: ObservableObject {
     func handleProcessTerminated(exitCode: Int32?) {
         shellExited = true
         cleanupAskPass()
+        cleanupControlSocket()
         antiIdleTimer?.invalidate()
         antiIdleTimer = nil
 
@@ -370,6 +417,7 @@ final class TerminalController: ObservableObject {
         shellTitle = "启动失败"
         shellExited = true
         cleanupAskPass()
+        cleanupControlSocket()
         antiIdleTimer?.invalidate()
         antiIdleTimer = nil
 

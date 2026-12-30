@@ -537,10 +537,24 @@ public final class SSHTunnelManager: ObservableObject {
         return args
     }
 
+    /// 为单个交互式 SSH 会话生成短路径 ControlMaster socket（避开 macOS `sun_path` 104 字节限制）
+    nonisolated public static func makeControlSocketPath(id: UUID = UUID()) -> String {
+        let dir = "/tmp/sp-\(getuid())"
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir) {
+            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+        }
+        let shortID = id.uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+        return "\(dir)/cm-\(shortID).sock"
+    }
+
     /// 组装交互式远程终端 SSH 参数（保留 PTY 与手动输入密码/2FA 能力）
     nonisolated public static func buildInteractiveSSHArguments(
         for host: TunnelHostProfile,
-        useAskPass: Bool = false
+        useAskPass: Bool = false,
+        controlPath: String? = nil
     ) -> [String] {
         let interval = min(max(host.keepAliveIntervalSeconds, 5), 60)
         var args = [
@@ -549,6 +563,14 @@ public final class SSHTunnelManager: ObservableObject {
             "-o", "ServerAliveCountMax=10",
             "-o", "StrictHostKeyChecking=accept-new",
         ]
+
+        if let controlPath, !controlPath.isEmpty {
+            args.append(contentsOf: [
+                "-o", "ControlMaster=auto",
+                "-o", "ControlPath=\(controlPath)",
+                "-o", "ControlPersist=no",
+            ])
+        }
 
         if useAskPass {
             args.append(contentsOf: ["-o", "NumberOfPasswordPrompts=1"])
@@ -575,6 +597,71 @@ public final class SSHTunnelManager: ObservableObject {
             }
             if host.port != 22 {
                 args.append(contentsOf: ["-p", "\(host.port)"])
+            }
+            let destHost = SSHTunnel.formatForwardingHost(host.host)
+            if host.username.isEmpty {
+                args.append(destHost)
+            } else {
+                args.append("\(host.username)@\(destHost)")
+            }
+        }
+
+        return args
+    }
+
+    /// 组装 `/usr/bin/sftp` 连接参数：
+    /// - 若传入 `controlPath` 且 socket 已建立，则走复用通道免二次认证；
+    /// - 否则走独立连接，按 `host` 配置认证方式（默认加 `BatchMode=yes` 防止非交互阻塞）。
+    nonisolated public static func buildSFTPArguments(
+        for host: TunnelHostProfile,
+        controlPath: String? = nil,
+        useAskPass: Bool = false,
+        batchFilePath: String? = nil
+    ) -> [String] {
+        var args = [
+            "-o", "ConnectTimeout=10",
+            "-o", "StrictHostKeyChecking=accept-new",
+        ]
+
+        if let batchFilePath, !batchFilePath.isEmpty {
+            args.append(contentsOf: ["-b", batchFilePath])
+        }
+
+        if let controlPath, !controlPath.isEmpty {
+            args.append(contentsOf: [
+                "-o", "ControlMaster=no",
+                "-o", "ControlPath=\(controlPath)",
+                "-o", "BatchMode=yes",
+            ])
+        } else if useAskPass {
+            args.append(contentsOf: ["-o", "NumberOfPasswordPrompts=1"])
+        } else {
+            args.append(contentsOf: ["-o", "BatchMode=yes"])
+        }
+
+        switch host.source {
+        case .sshConfig:
+            if host.forwardAgent {
+                args.append(contentsOf: ["-o", "ForwardAgent=yes"])
+            }
+            let alias = host.sshConfigAlias ?? host.name
+            args.append(alias)
+        case .custom:
+            if controlPath == nil {
+                if host.authMethod == .privateKey,
+                   let keyPath = host.identityFilePath,
+                   !keyPath.isEmpty {
+                    args.append(contentsOf: ["-i", expandPath(keyPath), "-o", "IdentitiesOnly=yes"])
+                }
+                if let jump = host.proxyJump, !jump.isEmpty {
+                    args.append(contentsOf: ["-J", jump])
+                }
+            }
+            if host.forwardAgent {
+                args.append(contentsOf: ["-o", "ForwardAgent=yes"])
+            }
+            if host.port != 22 {
+                args.append(contentsOf: ["-P", "\(host.port)"])
             }
             let destHost = SSHTunnel.formatForwardingHost(host.host)
             if host.username.isEmpty {

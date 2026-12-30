@@ -12,8 +12,11 @@ struct MainWindowView: View {
     @State private var showInspector = false
     @State private var showTunnels = false
     @State private var previewingNote: LibraryFile?
-    /// 本次文件面板开启期间正在浏览的目录（切换停靠位置时保留，关闭面板后清空以便下次按当前终端目录打开）
-    @State private var filePanelSessionPath: String?
+    /// 本次文件面板开启期间各终端会话正在浏览的目录（按 sessionID 隔离，切页签与切停靠位置均保留，关闭面板后清空）
+    @State private var filePanelLocalPaths: [UUID: String] = [:]
+    @State private var filePanelRemotePaths: [UUID: String] = [:]
+    /// 记录在面板开启期间手动切回本地浏览的远程会话
+    @State private var filePanelForceLocalSessions: Set<UUID> = []
 
     private let commandRunner = LocalCommandRunner()
 
@@ -62,7 +65,9 @@ struct MainWindowView: View {
         }
         .onChange(of: settings.filePanelVisible) { _, visible in
             if !visible {
-                filePanelSessionPath = nil
+                filePanelLocalPaths.removeAll()
+                filePanelRemotePaths.removeAll()
+                filePanelForceLocalSessions.removeAll()
             }
         }
         .onChange(of: library.notes) { _, notes in
@@ -159,15 +164,75 @@ struct MainWindowView: View {
     }
 
     private var filePanel: some View {
-        let terminalPath = tabStore.activeTab?.controller.resolvedWorkingDirectory ?? NSHomeDirectory()
-        return FilePanelView(
-            initialPath: filePanelSessionPath ?? terminalPath,
-            onPathChanged: { newPath in
-                filePanelSessionPath = newPath
+        Group {
+            if let activeTab = tabStore.activeTab {
+                ActiveFilePanelBridge(
+                    tab: activeTab,
+                    filePanelLocalPaths: $filePanelLocalPaths,
+                    filePanelRemotePaths: $filePanelRemotePaths,
+                    filePanelForceLocalSessions: $filePanelForceLocalSessions
+                )
+            } else {
+                FilePanelView(onOpenInTerminal: { _ in })
+            }
+        }
+    }
+}
+
+/// 监听当前激活页签及其焦点窗格控制器，确保分屏切焦点或 SSH socket 就绪时文件面板即时同步
+private struct ActiveFilePanelBridge: View {
+    @ObservedObject var tab: TerminalTab
+    @Binding var filePanelLocalPaths: [UUID: String]
+    @Binding var filePanelRemotePaths: [UUID: String]
+    @Binding var filePanelForceLocalSessions: Set<UUID>
+
+    var body: some View {
+        ActiveControllerFilePanelBridge(
+            controller: tab.controller,
+            filePanelLocalPaths: $filePanelLocalPaths,
+            filePanelRemotePaths: $filePanelRemotePaths,
+            filePanelForceLocalSessions: $filePanelForceLocalSessions
+        )
+    }
+}
+
+private struct ActiveControllerFilePanelBridge: View {
+    @ObservedObject var controller: TerminalController
+    @ObservedObject private var settings = ShellPadSettings.shared
+    @Binding var filePanelLocalPaths: [UUID: String]
+    @Binding var filePanelRemotePaths: [UUID: String]
+    @Binding var filePanelForceLocalSessions: Set<UUID>
+
+    var body: some View {
+        let sessionKey = controller.sessionID
+        let remoteHost = controller.remoteHost
+        let isForceLocal = filePanelForceLocalSessions.contains(sessionKey)
+        let localInitial = filePanelLocalPaths[sessionKey]
+            ?? (remoteHost == nil ? controller.resolvedWorkingDirectory : settings.filePanelLastPath)
+        let remoteInitial = filePanelRemotePaths[sessionKey] ?? controller.resolvedRemoteWorkingDirectory
+
+        FilePanelView(
+            sessionKey: sessionKey,
+            remoteHost: remoteHost,
+            controlSocketPath: controller.controlSocketPath,
+            forceLocal: isForceLocal,
+            onForceLocalChanged: { useLocal in
+                if useLocal {
+                    filePanelForceLocalSessions.insert(sessionKey)
+                } else {
+                    filePanelForceLocalSessions.remove(sessionKey)
+                }
+            },
+            initialPath: localInitial,
+            remoteInitialPath: remoteInitial,
+            onPathChanged: { newPath, isRemotePath in
+                if isRemotePath {
+                    filePanelRemotePaths[sessionKey] = newPath
+                } else {
+                    filePanelLocalPaths[sessionKey] = newPath
+                }
             }
         ) { path in
-            // 当前激活终端页签（或当前激活分屏窗格）执行 cd（Ctrl+U 清行由 insertCommand 处理）
-            guard let controller = tabStore.activeTab?.controller else { return }
             let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
             controller.insertCommand("cd \(quoted)", executeNow: true)
         }

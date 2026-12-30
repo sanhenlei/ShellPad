@@ -751,6 +751,21 @@ private struct HostProfileRowView: View {
     let onEdit: () -> Void
     let onDelete: () -> Void
 
+    @State private var copied = false
+
+    private var copyableEndpoint: String {
+        switch host.source {
+        case .custom:
+            return host.username.isEmpty ? host.host : "\(host.username)@\(host.host)"
+        case .sshConfig:
+            let alias = host.sshConfigAlias ?? host.name
+            if !host.host.isEmpty && host.host != alias {
+                return host.username.isEmpty ? host.host : "\(host.username)@\(host.host)"
+            }
+            return alias
+        }
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: host.source == .sshConfig ? "doc.text.fill" : "server.rack")
@@ -783,11 +798,27 @@ private struct HostProfileRowView: View {
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(host.displayEndpoint)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(PadStyle.secondary)
                         .lineLimit(1)
+                        .textSelection(.enabled)
+
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(copyableEndpoint, forType: .string)
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                            copied = false
+                        }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9.5, weight: copied ? .semibold : .regular))
+                            .foregroundStyle(copied ? PadStyle.success : PadStyle.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(copied ? "已复制 \(copyableEndpoint)" : "复制 \(copyableEndpoint)")
 
                     if linkedCount > 0 {
                         Text("• 关联 \(linkedCount) 条隧道")

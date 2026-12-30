@@ -198,12 +198,18 @@ public enum FilePanelError: LocalizedError, Equatable {
     case notFound(String)
     case targetExists(String)
     case invalidName(String)
+    case remoteError(String)
+    case binaryOrTooLarge
+    case cancelled
 
     public var errorDescription: String? {
         switch self {
         case .notFound(let path): return "路径不存在：\(path)"
         case .targetExists(let name): return "已存在同名项目：\(name)"
         case .invalidName(let name): return "无效的名称：\(name)"
+        case .remoteError(let msg): return msg
+        case .binaryOrTooLarge: return "二进制文件或超过 2MB，无法直接在线编辑"
+        case .cancelled: return "操作已取消"
         }
     }
 }

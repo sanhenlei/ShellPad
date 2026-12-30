@@ -15,6 +15,7 @@ public final class ShellPadSettings: ObservableObject {
         static let filePanelLastPath = "shellpad.filePanel.lastPath"
         static let filePanelVisible = "shellpad.filePanel.visible"
         static let filePanelBookmarks = "shellpad.filePanel.bookmarks"
+        static let filePanelRemoteBookmarks = "shellpad.filePanel.remoteBookmarks"
         static let sidebarWidth = "shellpad.sidebar.width"
         static let notePreviewWidth = "shellpad.notePreview.width"
         static let autoCheckUpdates = "shellpad.update.autoCheck"
@@ -72,11 +73,20 @@ public final class ShellPadSettings: ObservableObject {
         didSet { defaults.set(filePanelVisible, forKey: Keys.filePanelVisible) }
     }
 
-    /// 文件面板书签路径列表
+    /// 文件面板书签路径列表（本地）
     @Published public var filePanelBookmarks: [String] {
         didSet {
             if let data = try? JSONEncoder().encode(filePanelBookmarks) {
                 defaults.set(data, forKey: Keys.filePanelBookmarks)
+            }
+        }
+    }
+
+    /// 文件面板远程书签（按 host UUID 字符串隔离存储）
+    @Published public var filePanelRemoteBookmarks: [String: [String]] {
+        didSet {
+            if let data = try? JSONEncoder().encode(filePanelRemoteBookmarks) {
+                defaults.set(data, forKey: Keys.filePanelRemoteBookmarks)
             }
         }
     }
@@ -154,6 +164,12 @@ public final class ShellPadSettings: ObservableObject {
             filePanelBookmarks = list
         } else {
             filePanelBookmarks = []
+        }
+        if let data = defaults.data(forKey: Keys.filePanelRemoteBookmarks),
+           let map = try? JSONDecoder().decode([String: [String]].self, from: data) {
+            filePanelRemoteBookmarks = map
+        } else {
+            filePanelRemoteBookmarks = [:]
         }
         let storedSidebarWidth = defaults.double(forKey: Keys.sidebarWidth)
         sidebarWidth = Self.sidebarWidthRange.contains(storedSidebarWidth) ? storedSidebarWidth : 252
