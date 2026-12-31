@@ -25,16 +25,34 @@ struct FavoriteDirectoriesContentView: View {
     }
 
     @State private var searchText = ""
+    @State private var onlyVCSChanges = false
     @State private var selectedPath: String?
     @State private var draggingGroupPath: String?
     @State private var vcsActionRequest: VCSActionRequest?
 
     private var filteredGroups: [FavoriteDirectoryGroup] {
-        FavoriteDirectoriesStore.filter(store.groups, query: searchText)
+        let base = FavoriteDirectoriesStore.filter(store.groups, query: searchText)
+        guard onlyVCSChanges else { return base }
+        return FavoriteDirectoriesStore.filterByVCSChanges(base) { path in
+            vcsMonitor.status(for: path)?.hasChanges == true
+        }
     }
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 全部已存在的目录路径（用于开启仅展示变更过滤时补齐扫描）
+    private var allDirectoryPaths: [String] {
+        var paths: [String] = []
+        for group in store.groups where group.exists {
+            paths.append(group.path)
+            for child in group.children {
+                paths.append(child.path)
+                paths.append(contentsOf: child.children.map(\.path))
+            }
+        }
+        return paths
     }
 
     /// 当前在树中实际展开可见的目录路径（仅监控可见项以控制负荷）
@@ -75,7 +93,7 @@ struct FavoriteDirectoriesContentView: View {
                 }
             }
         }
-        .onChange(of: store.expandedChildPaths) { _, _ in
+        .onChange(of: store.collapsedChildPaths) { _, _ in
             vcsMonitor.refresh(paths: visibleDirectoryPaths, forceRemote: false, onlyMissing: true)
         }
         .onChange(of: store.collapsedPaths) { _, _ in
@@ -159,6 +177,21 @@ struct FavoriteDirectoriesContentView: View {
                     .stroke(PadStyle.border.opacity(0.45), lineWidth: 0.75)
             )
 
+            PadIconButton(
+                icon: onlyVCSChanges ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
+                label: onlyVCSChanges ? "显示全部目录（当前仅展示有拉取/未提交/推送的节点）" : "仅展示有拉取、未提交或推送的节点",
+                size: 22,
+                iconSize: 10,
+                isActive: onlyVCSChanges
+            ) {
+                withAnimation(PadStyle.springSnappy) {
+                    onlyVCSChanges.toggle()
+                }
+                if onlyVCSChanges {
+                    vcsMonitor.refresh(paths: allDirectoryPaths, forceRemote: false, onlyMissing: true)
+                }
+            }
+
             if vcsMonitor.isRefreshing {
                 ProgressView()
                     .controlSize(.mini)
@@ -172,7 +205,7 @@ struct FavoriteDirectoriesContentView: View {
             } else {
                 PadIconButton(icon: "arrow.clockwise", label: "刷新目录列表与 Git/SVN 状态", size: 22, iconSize: 9.5) {
                     store.reloadAll()
-                    vcsMonitor.refresh(paths: visibleDirectoryPaths, forceRemote: true)
+                    vcsMonitor.refresh(paths: onlyVCSChanges ? allDirectoryPaths : visibleDirectoryPaths, forceRemote: true)
                     showNotice("正在刷新目录与 Git/SVN 状态…")
                 }
             }
@@ -210,19 +243,35 @@ struct FavoriteDirectoriesContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if filteredGroups.isEmpty {
             VStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 22))
-                    .foregroundStyle(PadStyle.secondary.opacity(0.5))
-                Text("没有匹配的目录")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(PadStyle.secondary)
+                if onlyVCSChanges && !isSearching {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(PadStyle.secondary.opacity(0.5))
+                    Text("暂无待拉取、未提交或推送的目录")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PadStyle.secondary)
+                    Button("显示全部目录") {
+                        withAnimation(PadStyle.springSnappy) {
+                            onlyVCSChanges = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 22))
+                        .foregroundStyle(PadStyle.secondary.opacity(0.5))
+                    Text("没有匹配的目录")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(PadStyle.secondary)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(filteredGroups) { group in
-                        let expanded = isSearching || !store.isCollapsed(group.path)
+                        let expanded = isSearching || onlyVCSChanges || !store.isCollapsed(group.path)
                         VStack(alignment: .leading, spacing: 2) {
                             FavoriteDirectoryGroupRow(
                                 group: group,
@@ -304,7 +353,7 @@ struct FavoriteDirectoriesContentView: View {
                                         let childHasMatchedGrandchild = !trimmedQuery.isEmpty && child.children.contains {
                                             $0.name.localizedCaseInsensitiveContains(trimmedQuery)
                                         }
-                                        let childExpanded = !child.children.isEmpty && (store.isChildExpanded(child.path) || childHasMatchedGrandchild)
+                                        let childExpanded = !child.children.isEmpty && (store.isChildExpanded(child.path) || childHasMatchedGrandchild || onlyVCSChanges)
 
                                         FavoriteDirectoryChildRow(
                                             child: child,

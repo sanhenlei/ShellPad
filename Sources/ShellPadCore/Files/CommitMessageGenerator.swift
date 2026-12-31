@@ -271,7 +271,6 @@ public enum CommitMessageGenerator {
         let prompt = buildPrompt(diff: diff, kind: kind, branch: branch)
         let payload: [String: Any] = [
             "model": cleanModel,
-            "temperature": 0.2,
             "messages": [
                 ["role": "system", "content": prompt.system],
                 ["role": "user", "content": prompt.user],
@@ -309,6 +308,102 @@ public enum CommitMessageGenerator {
             throw CommitMessageError.emptyResponse
         }
         return cleaned
+    }
+
+    /// 轻量测试 OpenAI 兼容 HTTP 接口连通性与鉴权
+    public static func testOpenAI(
+        baseURL: String,
+        apiKey: String,
+        model: String
+    ) async throws -> String {
+        guard !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CommitMessageError.missingConfiguration("请先配置 API Base URL。")
+        }
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanModel.isEmpty else {
+            throw CommitMessageError.missingConfiguration("请先配置模型名称。")
+        }
+        guard let url = chatCompletionsURL(from: baseURL) else {
+            throw CommitMessageError.invalidBaseURL(baseURL)
+        }
+
+        let payload: [String: Any] = [
+            "model": cleanModel,
+            "messages": [
+                ["role": "user", "content": "Reply with OK"],
+            ],
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw CommitMessageError.httpError(0, "未收到有效 HTTP 响应")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let errDetail = extractErrorMessage(from: data)
+            throw CommitMessageError.httpError(http.statusCode, errDetail)
+        }
+
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any] else {
+            throw CommitMessageError.emptyResponse
+        }
+
+        let rawContent = (message["content"] as? String)
+            ?? (message["reasoning_content"] as? String)
+            ?? ""
+        let cleaned = cleanGeneratedMessage(rawContent)
+        guard !cleaned.isEmpty else {
+            throw CommitMessageError.emptyResponse
+        }
+        return cleaned
+    }
+
+    /// 轻量测试自定义本地 CLI 命令可用性
+    public static func testCLI(command: String) async throws -> String {
+        let trimmedCommand = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCommand.isEmpty else {
+            throw CommitMessageError.missingConfiguration("请先配置本地 CLI 命令。")
+        }
+
+        let resolved = resolveCLICommand(
+            template: trimmedCommand,
+            fullPrompt: "请仅回复 OK，不要包含其他内容。",
+            diffOnly: "+ test"
+        )
+
+        return try await Task.detached(priority: .utility) {
+            guard let result = DirectoryVCSProbe.runProcess(
+                executable: "/bin/zsh",
+                arguments: ["-lc", resolved.command],
+                stdinData: resolved.stdinData,
+                currentDirectory: nil,
+                timeoutSeconds: 30
+            ) else {
+                throw CommitMessageError.cliFailed("命令执行超时或无法启动。")
+            }
+
+            guard result.exitCode == 0 else {
+                let errText = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw CommitMessageError.cliFailed(errText.isEmpty ? "退出码 \(result.exitCode)" : errText)
+            }
+
+            let cleaned = cleanGeneratedMessage(result.stdout)
+            guard !cleaned.isEmpty else {
+                throw CommitMessageError.emptyResponse
+            }
+            return cleaned
+        }.value
     }
 
     /// POSIX 单引号安全转义

@@ -7,6 +7,8 @@ struct AIConfigEditorView: View {
     @ObservedObject private var settings = ShellPadSettings.shared
     @ObservedObject private var secretStore = AISecretStore.shared
     @State private var apiKeyInput: String = ""
+    @State private var isTesting = false
+    @State private var testResult: (succeeded: Bool, message: String)?
 
     private var detectedEnvName: String? {
         guard secretStore.apiKey.isEmpty else { return nil }
@@ -47,9 +49,15 @@ struct AIConfigEditorView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(PadStyle.secondary)
                             .frame(width: 56, alignment: .trailing)
-                        TextField("https://api-inference.modelscope.cn/v1", text: $settings.aiAPIBaseURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
+                        TextField(
+                            "",
+                            text: $settings.aiAPIBaseURL,
+                            prompt: Text("https://api-inference.modelscope.cn/v1")
+                        )
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(maxWidth: .infinity)
                     }
 
                     HStack(spacing: 6) {
@@ -57,9 +65,15 @@ struct AIConfigEditorView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(PadStyle.secondary)
                             .frame(width: 56, alignment: .trailing)
-                        TextField("Qwen/Qwen2.5-Coder-32B-Instruct", text: $settings.aiModelName)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
+                        TextField(
+                            "",
+                            text: $settings.aiModelName,
+                            prompt: Text("Qwen/Qwen2.5-Coder-32B-Instruct")
+                        )
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(maxWidth: .infinity)
                     }
 
                     HStack(spacing: 6) {
@@ -68,13 +82,17 @@ struct AIConfigEditorView: View {
                             .foregroundStyle(PadStyle.secondary)
                             .frame(width: 56, alignment: .trailing)
                         SecureField(
-                            detectedEnvName.map { "留空则使用环境变量 \($0)" } ?? "可选（Ollama 无需填写）",
-                            text: $apiKeyInput
+                            "",
+                            text: $apiKeyInput,
+                            prompt: Text(detectedEnvName.map { "留空则使用环境变量 \($0)" } ?? "可选（Ollama 无需填写）")
                         )
+                        .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11, design: .monospaced))
+                        .frame(maxWidth: .infinity)
                         .onChange(of: apiKeyInput) { _, newValue in
                             secretStore.setAPIKey(newValue)
+                            testResult = nil
                         }
                     }
 
@@ -149,9 +167,86 @@ struct AIConfigEditorView: View {
                         .padding(.leading, 48)
                 }
             }
+
+            Divider()
+                .padding(.top, 2)
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await runConnectionTest() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isTesting {
+                            ProgressView()
+                                .controlSize(.small)
+                                .scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "bolt.horizontal.fill")
+                                .font(.system(size: 10.5))
+                        }
+                        Text(settings.aiProviderMode == "cli" ? "测试命令" : "测试连接")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isTesting)
+
+                if let testResult {
+                    HStack(alignment: .top, spacing: 4) {
+                        Image(systemName: testResult.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(testResult.succeeded ? PadStyle.success : PadStyle.error)
+                            .padding(.top, 1)
+                        Text(testResult.message)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(testResult.succeeded ? PadStyle.success : PadStyle.error)
+                            .lineLimit(2)
+                            .help(testResult.message)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
         }
         .onAppear {
             apiKeyInput = secretStore.apiKey
+        }
+        .onChange(of: settings.aiProviderMode) { _, _ in
+            testResult = nil
+        }
+        .onChange(of: settings.aiAPIBaseURL) { _, _ in
+            testResult = nil
+        }
+        .onChange(of: settings.aiModelName) { _, _ in
+            testResult = nil
+        }
+        .onChange(of: settings.aiCLICommand) { _, _ in
+            testResult = nil
+        }
+    }
+
+    private func runConnectionTest() async {
+        isTesting = true
+        testResult = nil
+        let start = Date()
+        defer { isTesting = false }
+
+        do {
+            if settings.aiProviderMode == "cli" {
+                _ = try await CommitMessageGenerator.testCLI(command: settings.aiCLICommand)
+                let elapsed = String(format: "%.1f", Date().timeIntervalSince(start))
+                testResult = (true, "命令可用 (\(elapsed)s)")
+            } else {
+                let resolvedKey = secretStore.resolvedAPIKey(baseURL: settings.aiAPIBaseURL).key
+                _ = try await CommitMessageGenerator.testOpenAI(
+                    baseURL: settings.aiAPIBaseURL,
+                    apiKey: resolvedKey,
+                    model: settings.aiModelName
+                )
+                let elapsed = String(format: "%.1f", Date().timeIntervalSince(start))
+                testResult = (true, "连接成功 (\(elapsed)s)")
+            }
+        } catch {
+            testResult = (false, error.localizedDescription)
         }
     }
 }
@@ -178,6 +273,12 @@ struct VCSActionSheet: View {
     @State private var showAIConfig = false
     @State private var isExecuting = false
     @State private var commandResult: VCSCommandResult?
+    @State private var resultPanelHeight: CGFloat = 136
+    @State private var completedTabs: Set<VCSActionTab> = []
+
+    private static let defaultResultPanelHeight: CGFloat = 136
+    private static let expandedResultPanelHeight: CGFloat = 260
+    private static let resultPanelHeightRange: ClosedRange<CGFloat> = 90...340
 
     init(
         repoPath: String,
@@ -225,8 +326,12 @@ struct VCSActionSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let commandResult {
-                Divider()
+                VCSResultResizeHandle(
+                    height: $resultPanelHeight,
+                    range: Self.resultPanelHeightRange
+                )
                 resultBar(commandResult)
+                    .frame(height: resultPanelHeight)
             }
 
             Divider()
@@ -261,7 +366,7 @@ struct VCSActionSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .frame(width: 520, height: 310)
+            .frame(width: 520, height: 350)
             .background(PadStyle.surface)
         }
         .task {
@@ -316,6 +421,7 @@ struct VCSActionSheet: View {
                 size: 26,
                 iconSize: 11.5
             ) {
+                completedTabs.removeAll()
                 Task { await reloadDetail(resetSelection: false) }
             }
 
@@ -700,6 +806,7 @@ struct VCSActionSheet: View {
                 Spacer()
                 Button("清除") {
                     commandResult = nil
+                    resultPanelHeight = Self.defaultResultPanelHeight
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 10.5))
@@ -712,7 +819,7 @@ struct VCSActionSheet: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 92)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(6)
             .background(PadStyle.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
@@ -744,14 +851,14 @@ struct VCSActionSheet: View {
                     Task { await executePull() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isExecuting)
+                .disabled(isExecuting || completedTabs.contains(.pull))
 
             case .push:
                 Button("确认推送 (git push)") {
                     Task { await executePush() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isExecuting || (detail?.outgoingCommits.isEmpty ?? true))
+                .disabled(isExecuting || completedTabs.contains(.push) || (detail?.outgoingCommits.isEmpty ?? true))
 
             case .commit:
                 if status.kind == .git {
@@ -797,14 +904,33 @@ struct VCSActionSheet: View {
         isLoadingDetail = false
     }
 
+    private func adjustResultPanelHeight(for tab: VCSActionTab, succeeded: Bool) {
+        let isTopEmpty: Bool
+        switch tab {
+        case .pull:
+            isTopEmpty = detail.map { $0.incomingCommits.isEmpty && $0.incomingFiles.isEmpty } ?? true
+        case .push:
+            isTopEmpty = detail?.outgoingCommits.isEmpty ?? true
+        case .commit:
+            isTopEmpty = detail?.changedFiles.isEmpty ?? true
+        }
+        if succeeded && isTopEmpty {
+            withAnimation(PadStyle.springSnappy) {
+                resultPanelHeight = max(resultPanelHeight, Self.expandedResultPanelHeight)
+            }
+        }
+    }
+
     private func executePull() async {
         isExecuting = true
         let result = await VCSActionService.pull(atPath: repoPath, kind: status.kind)
         commandResult = result
         isExecuting = false
         if result.succeeded {
+            completedTabs.insert(.pull)
             onDidExecuteAction()
             await reloadDetail(resetSelection: true)
+            adjustResultPanelHeight(for: .pull, succeeded: true)
         }
     }
 
@@ -814,8 +940,10 @@ struct VCSActionSheet: View {
         commandResult = result
         isExecuting = false
         if result.succeeded {
+            completedTabs.insert(.push)
             onDidExecuteAction()
             await reloadDetail(resetSelection: false)
+            adjustResultPanelHeight(for: .push, succeeded: true)
         }
     }
 
@@ -833,10 +961,15 @@ struct VCSActionSheet: View {
         commandResult = result
         isExecuting = false
         if result.succeeded {
+            completedTabs.insert(.commit)
+            if andPush {
+                completedTabs.insert(.push)
+            }
             commitMessage = ""
             aiError = nil
             onDidExecuteAction()
             await reloadDetail(resetSelection: true)
+            adjustResultPanelHeight(for: .commit, succeeded: true)
         }
     }
 
@@ -882,5 +1015,50 @@ struct VCSActionSheet: View {
         } catch {
             aiError = error.localizedDescription
         }
+    }
+}
+
+/// 命令结果区顶部的上下拖拽调高分割手柄
+private struct VCSResultResizeHandle: View {
+    @Binding var height: CGFloat
+    let range: ClosedRange<CGFloat>
+    @State private var dragStartHeight: CGFloat?
+    @State private var hovering = false
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(hovering || dragStartHeight != nil ? PadStyle.accent.opacity(0.6) : PadStyle.border)
+                .frame(height: hovering || dragStartHeight != nil ? 1.5 : 1)
+            Capsule()
+                .fill(hovering || dragStartHeight != nil ? PadStyle.accent : PadStyle.secondary.opacity(0.45))
+                .frame(width: 32, height: 3)
+        }
+        .frame(height: 7)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onHover { isHovering in
+            hovering = isHovering
+            if isHovering {
+                NSCursor.resizeUpDown.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartHeight == nil {
+                        dragStartHeight = height
+                    }
+                    if let start = dragStartHeight {
+                        let next = start - value.translation.height
+                        height = min(max(next, range.lowerBound), range.upperBound)
+                    }
+                }
+                .onEnded { _ in
+                    dragStartHeight = nil
+                }
+        )
     }
 }

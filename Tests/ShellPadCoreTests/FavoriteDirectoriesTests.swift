@@ -166,25 +166,79 @@ final class FavoriteDirectoriesTests: XCTestCase {
         XCTAssertEqual(byChild.count, 1)
         XCTAssertEqual(byChild[0].children[0].children.map(\.name), ["faultInfoApi", "syncWorker"])
 
-        // 3. Store 默认加载 3 级树，二级默认折叠；切换展开、全部折叠及移除时清理展开状态
+        // 3. Store 默认加载 3 级树，二级默认展开；切换折叠、全部折叠/展开及移除时清理折叠状态
         let settings = ShellPadSettings(defaults: defaults)
         let store = FavoriteDirectoriesStore(settings: settings)
         store.addDirectories([project.path])
 
         let bgPath = background.standardizedFileURL.path
         XCTAssertEqual(store.groups[0].children[0].children.map(\.name), ["faultInfoApi", "syncWorker"])
-        XCTAssertFalse(store.isChildExpanded(bgPath))
+        XCTAssertTrue(store.isChildExpanded(bgPath))
+        XCTAssertTrue(store.allExpanded)
 
         store.toggleChildExpanded(bgPath)
+        XCTAssertFalse(store.isChildExpanded(bgPath))
+        XCTAssertFalse(store.allExpanded)
+
+        store.setAllCollapsed(false)
         XCTAssertTrue(store.isChildExpanded(bgPath))
+        XCTAssertTrue(store.allExpanded)
 
         store.setAllCollapsed(true)
         XCTAssertFalse(store.isChildExpanded(bgPath))
-        XCTAssertTrue(store.expandedChildPaths.isEmpty)
+        XCTAssertTrue(store.collapsedChildPaths.contains(bgPath))
+        XCTAssertFalse(store.allExpanded)
 
-        store.toggleChildExpanded(bgPath)
-        XCTAssertTrue(store.isChildExpanded(bgPath))
         store.removeDirectory(project.path)
-        XCTAssertFalse(store.isChildExpanded(bgPath))
+        XCTAssertFalse(store.collapsedChildPaths.contains(bgPath))
+    }
+
+    func testFilterByVCSChangesKeepsChangedNodesAndAncestors() {
+        let g1 = FavoriteDirectoryGroup(
+            path: "/work/a",
+            displayName: "a",
+            exists: true,
+            children: [
+                FavoriteDirectoryChild(
+                    name: "clean-l2",
+                    path: "/work/a/clean-l2",
+                    children: [
+                        FavoriteDirectoryChild(name: "clean-l3", path: "/work/a/clean-l2/clean-l3"),
+                    ]
+                ),
+                FavoriteDirectoryChild(
+                    name: "parent-l2",
+                    path: "/work/a/parent-l2",
+                    children: [
+                        FavoriteDirectoryChild(name: "dirty-l3", path: "/work/a/parent-l2/dirty-l3"),
+                        FavoriteDirectoryChild(name: "clean-sibling", path: "/work/a/parent-l2/clean-sibling"),
+                    ]
+                ),
+            ]
+        )
+        let g2 = FavoriteDirectoryGroup(
+            path: "/work/b",
+            displayName: "b",
+            exists: true,
+            children: [
+                FavoriteDirectoryChild(name: "clean-child", path: "/work/b/clean-child"),
+            ]
+        )
+
+        // 仅三级 dirty 时，保留对应祖先链 L1 -> L2 -> L3
+        let dirtySet: Set<String> = ["/work/a/parent-l2/dirty-l3"]
+        let filteredL3 = FavoriteDirectoriesStore.filterByVCSChanges([g1, g2]) { dirtySet.contains($0) }
+        XCTAssertEqual(filteredL3.map(\.path), ["/work/a"])
+        XCTAssertEqual(filteredL3[0].children.map(\.path), ["/work/a/parent-l2"])
+        XCTAssertEqual(filteredL3[0].children[0].children.map(\.path), ["/work/a/parent-l2/dirty-l3"])
+
+        // 仅一级 dirty 时，保留 L1，过滤掉干净的子节点
+        let filteredL1 = FavoriteDirectoriesStore.filterByVCSChanges([g1, g2]) { $0 == "/work/b" }
+        XCTAssertEqual(filteredL1.map(\.path), ["/work/b"])
+        XCTAssertTrue(filteredL1[0].children.isEmpty)
+
+        // 全部干净时返回空数组
+        let filteredNone = FavoriteDirectoriesStore.filterByVCSChanges([g1, g2]) { _ in false }
+        XCTAssertTrue(filteredNone.isEmpty)
     }
 }

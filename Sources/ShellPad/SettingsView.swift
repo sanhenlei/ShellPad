@@ -132,7 +132,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .tabItem { Label("更新", systemImage: "arrow.down.circle") }
         }
-        .frame(width: 500, height: 390)
+        .frame(width: 500, height: 420)
     }
 
     private func chooseWorkdir() {

@@ -214,4 +214,40 @@ final class VCSActionAndAITests: XCTestCase {
         XCTAssertEqual(fallback.key, "ms-env-key")
         XCTAssertEqual(fallback.sourceEnvName, "MODELSCOPE_API_KEY")
     }
+
+    func testOpenAIAndCLIConnectionTests() async {
+        do {
+            _ = try await CommitMessageGenerator.testOpenAI(baseURL: "", apiKey: "", model: "gpt-4o-mini")
+            XCTFail("缺少 Base URL 应抛出错误")
+        } catch let error as CommitMessageError {
+            XCTAssertEqual(error, .missingConfiguration("请先配置 API Base URL。"))
+        } catch {
+            XCTFail("意外错误类型: \(error)")
+        }
+
+        do {
+            _ = try await CommitMessageGenerator.testOpenAI(baseURL: "https://api.openai.com/v1", apiKey: "", model: "")
+            XCTFail("缺少模型名应抛出错误")
+        } catch let error as CommitMessageError {
+            XCTAssertEqual(error, .missingConfiguration("请先配置模型名称。"))
+        } catch {
+            XCTFail("意外错误类型: \(error)")
+        }
+
+        do {
+            let reply = try await CommitMessageGenerator.testCLI(command: "echo OK")
+            XCTAssertEqual(reply, "OK")
+        } catch {
+            XCTFail("echo OK 应成功: \(error)")
+        }
+
+        do {
+            _ = try await CommitMessageGenerator.testCLI(command: "echo fail >&2; exit 2")
+            XCTFail("非零退出码应抛出错误")
+        } catch let error as CommitMessageError {
+            XCTAssertEqual(error, .cliFailed("fail"))
+        } catch {
+            XCTFail("意外错误类型: \(error)")
+        }
+    }
 }

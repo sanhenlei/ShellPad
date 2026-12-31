@@ -41,7 +41,7 @@ public final class FavoriteDirectoriesStore: ObservableObject {
 
     @Published public private(set) var groups: [FavoriteDirectoryGroup] = []
     @Published public private(set) var collapsedPaths: Set<String> = []
-    @Published public private(set) var expandedChildPaths: Set<String> = []
+    @Published public private(set) var collapsedChildPaths: Set<String> = []
 
     private let settings: ShellPadSettings
     private let fileManager: FileManager
@@ -129,20 +129,26 @@ public final class FavoriteDirectoriesStore: ObservableObject {
         settings.favoriteDirectoriesCollapsed = Array(collapsedPaths).sorted()
     }
 
-    /// 全部展开或全部折叠一级目录（全部折叠时同时收起二级目录）
+    /// 全部展开或全部折叠一级与二级目录
     public func setAllCollapsed(_ collapsed: Bool) {
         if collapsed {
             collapsedPaths = Set(groups.map(\.path))
-            expandedChildPaths.removeAll()
-            syncWatchers()
+            collapsedChildPaths = Set(groups.flatMap {
+                $0.children.filter { !$0.children.isEmpty }.map(\.path)
+            })
         } else {
             collapsedPaths.removeAll()
+            collapsedChildPaths.removeAll()
         }
+        syncWatchers()
         settings.favoriteDirectoriesCollapsed = Array(collapsedPaths).sorted()
     }
 
     public var allExpanded: Bool {
         groups.allSatisfy { !collapsedPaths.contains($0.path) }
+            && groups.flatMap(\.children)
+                .filter { !$0.children.isEmpty }
+                .allSatisfy { !collapsedChildPaths.contains($0.path) }
     }
 
     public func isCollapsed(_ path: String) -> Bool {
@@ -150,15 +156,15 @@ public final class FavoriteDirectoriesStore: ObservableObject {
     }
 
     public func isChildExpanded(_ path: String) -> Bool {
-        expandedChildPaths.contains(path)
+        !collapsedChildPaths.contains(path)
     }
 
-    /// 切换指定二级目录的展开状态（并同步文件系统监听）
+    /// 切换指定二级目录的折叠状态（并同步文件系统监听）
     public func toggleChildExpanded(_ path: String) {
-        if expandedChildPaths.contains(path) {
-            expandedChildPaths.remove(path)
+        if collapsedChildPaths.contains(path) {
+            collapsedChildPaths.remove(path)
         } else {
-            expandedChildPaths.insert(path)
+            collapsedChildPaths.insert(path)
         }
         syncWatchers()
     }
@@ -176,14 +182,19 @@ public final class FavoriteDirectoriesStore: ObservableObject {
             )
         }
         let validChildPaths = Set(groups.flatMap { $0.children.map(\.path) })
-        expandedChildPaths.formIntersection(validChildPaths)
+        collapsedChildPaths.formIntersection(validChildPaths)
         syncWatchers()
     }
 
     // MARK: - 文件系统监听
 
     private func syncWatchers() {
-        let targetSet = Set(settings.favoriteDirectoryPaths).union(expandedChildPaths)
+        let expandedWatchable = groups.flatMap { group in
+            group.children
+                .filter { !$0.children.isEmpty && !collapsedChildPaths.contains($0.path) }
+                .map(\.path)
+        }.prefix(128)
+        let targetSet = Set(settings.favoriteDirectoryPaths).union(expandedWatchable)
         for (watchedPath, source) in watchers where !targetSet.contains(watchedPath) {
             source.cancel()
             watchers.removeValue(forKey: watchedPath)
@@ -361,6 +372,36 @@ public final class FavoriteDirectoriesStore: ObservableObject {
                 }
             }
             if !matchedChildren.isEmpty {
+                result.append(FavoriteDirectoryGroup(
+                    path: group.path,
+                    displayName: group.displayName,
+                    exists: group.exists,
+                    children: matchedChildren
+                ))
+            }
+        }
+        return result
+    }
+
+    /// 仅保留自身或后代存在 Git/SVN 变更（待拉取/待推送/未提交）的节点及其祖先路径
+    nonisolated public static func filterByVCSChanges(
+        _ groups: [FavoriteDirectoryGroup],
+        hasChanges: (String) -> Bool
+    ) -> [FavoriteDirectoryGroup] {
+        var result: [FavoriteDirectoryGroup] = []
+        for group in groups {
+            var matchedChildren: [FavoriteDirectoryChild] = []
+            for child in group.children {
+                let matchedGrandchildren = child.children.filter { hasChanges($0.path) }
+                if hasChanges(child.path) || !matchedGrandchildren.isEmpty {
+                    matchedChildren.append(FavoriteDirectoryChild(
+                        name: child.name,
+                        path: child.path,
+                        children: matchedGrandchildren
+                    ))
+                }
+            }
+            if hasChanges(group.path) || !matchedChildren.isEmpty {
                 result.append(FavoriteDirectoryGroup(
                     path: group.path,
                     displayName: group.displayName,
