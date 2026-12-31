@@ -273,12 +273,20 @@ struct VCSActionSheet: View {
     @State private var showAIConfig = false
     @State private var isExecuting = false
     @State private var commandResult: VCSCommandResult?
-    @State private var resultPanelHeight: CGFloat = 136
+    @State private var resultPanelHeight: CGFloat = defaultResultPanelHeight
     @State private var completedTabs: Set<VCSActionTab> = []
 
-    private static let defaultResultPanelHeight: CGFloat = 136
-    private static let expandedResultPanelHeight: CGFloat = 260
-    private static let resultPanelHeightRange: ClosedRange<CGFloat> = 90...340
+    static let defaultResultPanelHeight: CGFloat = 128
+    static let expandedResultPanelHeight: CGFloat = 240
+
+    static func resultPanelHeightRange(showsCommitMessageEditor: Bool) -> ClosedRange<CGFloat> {
+        showsCommitMessageEditor ? 84...160 : 90...260
+    }
+
+    static func clampedResultPanelHeight(_ height: CGFloat, showsCommitMessageEditor: Bool) -> CGFloat {
+        let range = resultPanelHeightRange(showsCommitMessageEditor: showsCommitMessageEditor)
+        return min(max(height, range.lowerBound), range.upperBound)
+    }
 
     init(
         repoPath: String,
@@ -314,28 +322,54 @@ struct VCSActionSheet: View {
         !selectedFiles.isEmpty && !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isExecuting
     }
 
+    private var showsCommitMessageEditor: Bool {
+        activeTab == .commit
+            && (!(detail?.changedFiles.isEmpty ?? true)
+                || !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private var currentResultHeightRange: ClosedRange<CGFloat> {
+        Self.resultPanelHeightRange(showsCommitMessageEditor: showsCommitMessageEditor)
+    }
+
+    private var effectiveResultPanelHeight: CGFloat {
+        Self.clampedResultPanelHeight(resultPanelHeight, showsCommitMessageEditor: showsCommitMessageEditor)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+                .fixedSize(horizontal: false, vertical: true)
             Divider()
 
             tabPickerBar
+                .fixedSize(horizontal: false, vertical: true)
             Divider()
 
             contentArea
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .clipped()
 
             if let commandResult {
                 VCSResultResizeHandle(
-                    height: $resultPanelHeight,
-                    range: Self.resultPanelHeightRange
+                    height: Binding(
+                        get: { effectiveResultPanelHeight },
+                        set: { newValue in
+                            resultPanelHeight = Self.clampedResultPanelHeight(
+                                newValue,
+                                showsCommitMessageEditor: showsCommitMessageEditor
+                            )
+                        }
+                    ),
+                    range: currentResultHeightRange
                 )
                 resultBar(commandResult)
-                    .frame(height: resultPanelHeight)
+                    .frame(height: effectiveResultPanelHeight)
             }
 
             Divider()
             footerBar
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: 620, height: 540)
         .background(PadStyle.surface)
@@ -348,11 +382,15 @@ struct VCSActionSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .fixedSize(horizontal: false, vertical: true)
                 Divider()
 
-                AIConfigEditorView()
-                    .padding(16)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                ScrollView {
+                    AIConfigEditorView()
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
 
                 Divider()
                 HStack {
@@ -365,8 +403,9 @@ struct VCSActionSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(width: 520, height: 350)
+            .frame(width: 520, height: 380)
             .background(PadStyle.surface)
         }
         .task {
@@ -579,7 +618,6 @@ struct VCSActionSheet: View {
 
                 if detail.changedFiles.isEmpty {
                     emptyState(icon: "checkmark.circle", title: "工作区干净", subtitle: "当前没有可提交的本地改动。")
-                        .frame(minHeight: 140)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
@@ -618,70 +656,72 @@ struct VCSActionSheet: View {
                     }
                 }
 
-                Divider()
+                if showsCommitMessageEditor {
+                    Divider()
 
-                // 提交信息输入区
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text("提交信息")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Spacer()
-                        if isGeneratingMessage {
+                    // 提交信息输入区
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("提交信息")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Spacer()
+                            if isGeneratingMessage {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("正在生成…")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(PadStyle.secondary)
+                                }
+                            } else {
+                                Button {
+                                    Task { await generateCommitMessage() }
+                                } label: {
+                                    Label("AI 生成", systemImage: "sparkles")
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(selectedFiles.isEmpty || isExecuting)
+                            }
+                        }
+
+                        ZStack(alignment: .topLeading) {
+                            TextEditor(text: $commitMessage)
+                                .font(.system(size: 12, design: .monospaced))
+                                .scrollContentBackground(.hidden)
+                                .padding(6)
+                                .frame(height: 88)
+                                .background(PadStyle.elevatedSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(PadStyle.border.opacity(0.6), lineWidth: 0.75)
+                                )
+
+                            if commitMessage.isEmpty {
+                                Text("输入提交信息，或点击右上角「AI 生成」…")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(PadStyle.tertiary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 10)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+
+                        if let aiError {
                             HStack(spacing: 5) {
-                                ProgressView().controlSize(.mini)
-                                Text("正在生成…")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(PadStyle.secondary)
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PadStyle.error)
+                                Text(aiError)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PadStyle.error)
+                                    .lineLimit(2)
                             }
-                        } else {
-                            Button {
-                                Task { await generateCommitMessage() }
-                            } label: {
-                                Label("AI 生成", systemImage: "sparkles")
-                                    .font(.system(size: 11, weight: .medium))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(selectedFiles.isEmpty || isExecuting)
                         }
                     }
-
-                    ZStack(alignment: .topLeading) {
-                        TextEditor(text: $commitMessage)
-                            .font(.system(size: 12, design: .monospaced))
-                            .scrollContentBackground(.hidden)
-                            .padding(6)
-                            .frame(height: 88)
-                            .background(PadStyle.elevatedSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(PadStyle.border.opacity(0.6), lineWidth: 0.75)
-                            )
-
-                        if commitMessage.isEmpty {
-                            Text("输入提交信息，或点击右上角「AI 生成」…")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(PadStyle.tertiary)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 10)
-                                .allowsHitTesting(false)
-                        }
-                    }
-
-                    if let aiError {
-                        HStack(spacing: 5) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(PadStyle.error)
-                            Text(aiError)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(PadStyle.error)
-                                .lineLimit(2)
-                        }
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
             }
         }
     }
@@ -915,8 +955,12 @@ struct VCSActionSheet: View {
             isTopEmpty = detail?.changedFiles.isEmpty ?? true
         }
         if succeeded && isTopEmpty {
+            let targetHeight = Self.clampedResultPanelHeight(
+                max(resultPanelHeight, Self.expandedResultPanelHeight),
+                showsCommitMessageEditor: showsCommitMessageEditor
+            )
             withAnimation(PadStyle.springSnappy) {
-                resultPanelHeight = max(resultPanelHeight, Self.expandedResultPanelHeight)
+                resultPanelHeight = targetHeight
             }
         }
     }
